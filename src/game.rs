@@ -6,11 +6,9 @@ const SMALL_F32: f32 = 1e-2;
 
 #[derive(Default)]
 pub struct Game {
-    entities:       hecs::World,
-    units_dest:     Option<Vec2>,
+    pub entities:   hecs::World,
     map_border:     Vec2,
     update_number:  u32,
-    pub formation_spacing_multiplier: f32,
 }
 
 impl Game {
@@ -32,17 +30,21 @@ impl Game {
 
         // FORMATIONLESS UNITS
 
-        let avoidance_prediction_time = 6f32;
-        let avoidance_margin = 4f32;
-        let avoidance_view_range = 8f32;
+        let task_priority = 1f32;
+
+        let avoidance_prediction_time = 2f32;
+        let avoidance_margin = 3f32;
+        let avoidance_view_range = 24f32;
         let avoidance_priority = 3f32;
 
-        for (this, pos, vel, f, col, spec) in self.entities
-            .query::<(hecs::Entity, &Position, &Velocity, &mut Forces, &Collider, &MovementForce)>().iter() {
+        let arrival_radius = 40f32;
+
+        for (this, pos, vel, m, f, col, spec, tm) in self.entities
+            .query::<(hecs::Entity, &Position, &Velocity, &Mass, &mut Forces, &Collider, &Thrust, &TeamMember)>().iter() {
             let mut avoidance = Vec2::ZERO;
 
-            for (other, pos_other, vel_other, col_other) in self.entities
-                .query::<(hecs::Entity, &PreviousPosition, &PreviousVelocity, &Collider)>().iter() {
+            for (other, pos_other, vel_other, m_other, col_other, _tm_other) in self.entities
+                .query::<(hecs::Entity, &PreviousPosition, &PreviousVelocity, &Mass, &Collider, &TeamMember)>().iter() {
                 if this == other { continue; }
 
                 let rel_pos = pos_other.0 - pos.0;
@@ -63,30 +65,35 @@ impl Game {
                 let future_dist = future_offset.length();
 
                 if future_dist < safe_distance {
-                    let strength = 1.0 - future_dist / safe_distance;
+                    let strength = (1.0 - future_dist / safe_distance) / m.0 * m_other.0;
                     avoidance += -future_offset.normalize_or_zero() * strength;
                 }
             }
 
             avoidance = avoidance.clamp_length_max(1.0);
 
-            let task_direction = match self.units_dest {
-                Some(d) => (d - pos.0).clamp_length_max(1.0),
-                None => Vec2::ZERO,
+            let mut q = self.entities.query_one::<&TeamTask>(tm.0);
+
+            let task_direction = match q.get() {
+                Err(_) => Vec2::ZERO,
+                Ok( TeamTask { destination, _attack: _ } ) => {
+                    let to_dest = *destination - pos.0;
+                    (to_dest / arrival_radius).clamp_length_max(1.0)
+                }
             };
 
-            let movement = (task_direction + avoidance * avoidance_priority).clamp_length_max(1.0);
+            let movement = (
+                task_direction * task_priority +
+                avoidance * avoidance_priority
+            ).clamp_length_max(1.0);
 
-            f.0 += movement * spec.force;
+            f.0 += movement * spec.0;
         }
 
-        let resistance = 1.0 - GLOBAL_RESISTANCE.powf(dt);
-
-        for (pos, v, f, m) in self.entities
-            .query_mut::<(&mut Position, &mut Velocity, &mut Forces, &Mass)>() {
-            v.0 += f.0 / m.0 * dt;
+        for (pos, v, f, m, r) in self.entities
+            .query_mut::<(&mut Position, &mut Velocity, &mut Forces, &Mass, &Resistance)>() {
+            v.0 += (f.0 - v.0 * r.0) / m.0 * dt;
             f.0 = Vec2::ZERO;
-            v.0 *= 1.0 - resistance;
             pos.0 += v.0 * dt;
         }
 
@@ -134,16 +141,20 @@ impl Game {
         self.entities.spawn(test_unit_builder(pos, team).build())
     }
 
-    pub fn set_task(&mut self, destination: Vec2) {
-        self.units_dest = Some(destination);
+    pub fn set_task(&mut self, destination: Vec2, team: hecs::Entity) {
+        self.entities.insert_one(team,
+            TeamTask {
+                destination, _attack: false
+            }
+        ).unwrap();
     }
 
-    pub fn unset_task(&mut self) {
-        self.units_dest = None;
+    pub fn unset_task(&mut self, team: hecs::Entity) {
+        let _ = self.entities.remove_one::<TeamTask>(team);
+
     }
 
     fn resolve_collisions(&mut self) {
-        // TODO: Use mass in collisions
         for (this, Position(pos), Velocity(vel), col)
         in self.entities.query::<(hecs::Entity, &mut Position, &mut Velocity, &Collider)>().iter() {
             let mut push = Vec2::ZERO;
@@ -180,18 +191,18 @@ impl Game {
         }
     }
 
-
-
     /// True once every 5 updates
-    fn sparse_update(&self) -> bool {
+    fn _sparse_update(&self) -> bool {
         self.update_number % 5 == 0
     }
 
     /// True once every 20 updates
-    fn sparsererer_update(&self) -> bool {
+    fn _sparsererer_update(&self) -> bool {
         self.update_number % 20 == 0
     }
 }
+
+pub struct Unit;
 
 #[derive(hecs::Bundle)]
 pub struct KineticBody {
@@ -222,73 +233,66 @@ pub struct Mass(pub f32);
 #[derive(Debug, Clone, Copy)]
 pub struct TeamMember(pub hecs::Entity);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct TeamColor(pub color::Color);
 
-#[derive(Default)]
+#[derive(Default, Debug, Clone, Copy)]
+pub struct TeamTask {
+    destination:    Vec2,
+    _attack:         bool
+}
+
+#[derive(Default, Debug, Clone, Copy)]
 pub struct Collider {
     radius: f32
 }
 
-pub struct MovementForce {
-    force:  f32,
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Thrust(f32);
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Resistance(f32);
+
+
+const REACH_FRACTION: f32 = 0.95;
+
+fn get_unit_movement_spec(
+    acceleration_time:  f32,
+    maximum_speed:      f32,
+    mass:               Mass,
+) -> (Thrust, Resistance) {
+    let tau = acceleration_time / -(1.0 - REACH_FRACTION).ln();
+
+    let resistance = mass.0 / tau;
+    let thrust = resistance * maximum_speed;
+
+    (Thrust(thrust), Resistance(resistance))
 }
-
-impl MovementForce {
-    /// Temporary vibe coded version
-    fn new(
-        mass: Mass,             // mu
-        speed: f32,             // u/second
-        acceleration_time: f32, // seconds
-        resistance: f32,        // fraction of velocity kept after 1 second
-    ) -> Self {
-        let m = mass.0; // adjust to however Mass exposes its f32
-        let t = acceleration_time;
-
-        // drag: v' = F/m - k*v, with e^-k = resistance
-        let k = -resistance.clamp(1e-6, 1.0).ln();
-
-        // v(t) = F/(m*k) * (1 - e^(-k*t)) = F/(m*k) * (1 - resistance^t)
-        // solve v(acceleration_time) = speed for F
-        let force = if k < 1e-6 {
-            m * speed / t // no drag limit: F = m*v/t
-        } else {
-            m * k * speed / (1.0 - (-k * t).exp())
-        };
-
-        Self { force }
-    }
-}
-
-/// Fraction of velocity that remains after 1 second
-const GLOBAL_RESISTANCE: f32 = 0.1;
 
 const TEST_UNIT_MASS: Mass = Mass(1.0);
 const TEST_UNIT_SPEED: f32 = 30.0;
 const TEST_UNIT_ACCELERATION_TIME: f32 = 1.0;
-const TEST_UNIT_COLLIDER: Collider = Collider { radius: 2.71 };
+const TEST_UNIT_COLLIDER: Collider = Collider { radius: 3.0 };
 
 fn test_unit_builder(pos: Vec2, team: TeamMember) -> hecs::EntityBuilder {
     let mut builder = hecs::EntityBuilder::new();
-
-    builder.add_bundle(
-        KineticBody {
-            c_position: Position(pos),
-            p_position: PreviousPosition(pos),
-            c_velocity: Velocity::default(),
-            p_velocity: PreviousVelocity::default(),
-            mass:       TEST_UNIT_MASS,
-            forces:     Forces::default()
-        }
-    );
-    builder.add(TEST_UNIT_COLLIDER);
-    builder.add(MovementForce::new(
-        TEST_UNIT_MASS,
-        TEST_UNIT_SPEED,
+    builder
+    .add(Unit)
+    .add_bundle(KineticBody {
+        c_position: Position(pos),
+        p_position: PreviousPosition(pos),
+        c_velocity: Velocity::default(),
+        p_velocity: PreviousVelocity::default(),
+        mass:       TEST_UNIT_MASS,
+        forces:     Forces::default()
+    })
+    .add(TEST_UNIT_COLLIDER)
+    .add_bundle(get_unit_movement_spec(
         TEST_UNIT_ACCELERATION_TIME,
-        GLOBAL_RESISTANCE
-    ));
-    builder.add(team);
+        TEST_UNIT_SPEED,
+        TEST_UNIT_MASS
+    ))
+    .add(team);
 
     builder
 }

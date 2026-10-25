@@ -38,15 +38,18 @@ impl UpdateManager {
         self.accumulator -= self.tick_time * n;
     }
 
+    /// Draws the profiler overlay
     pub fn draw_profiler(&mut self) {
         self.profiler.draw();
     }
 
+    /// Returns the current profiler and replaces it with a new empty one
     pub fn take_profiler(&mut self) -> Profiler {
         std::mem::replace(&mut self.profiler, Profiler::new())
     }
 
-    pub fn reset_accumulator(&mut self) {
+    /// Resets the update timer and accumulator
+    pub fn reset(&mut self) {
         self.last_update = Instant::now();
         self.accumulator = Duration::ZERO;
     }
@@ -67,9 +70,9 @@ impl Default for UpdateManager {
 }
 
 pub struct Profiler {
-    tick_times: Vec<Duration>,
-    text_update: Instant,
-    text_value: f32,
+    tick_times:     Vec<Duration>,
+    text_update:    Instant,
+    text_value:     Duration,
 }
 
 impl Profiler {
@@ -77,19 +80,18 @@ impl Profiler {
         Self {
             tick_times: Vec::new(),
             text_update: Instant::now(),
-            text_value: 0.0
+            text_value: Duration::ZERO,
         }
     }
 
     pub fn draw(&mut self) {
         if self.text_update.elapsed().as_millis() > 200 {
             self.text_update = Instant::now();
-            self.text_value = self.tick_times.last()
-                .map(|d| d.as_secs_f32() * 1000.0).unwrap_or_default();
+            self.text_value = self.tick_times.last().copied().unwrap_or_default();
         }
 
         macroquad::text::draw_text(
-            format!("{} ms", self.text_value),
+            format!("{:.2?}", self.text_value),
             12.0, 22.0, 20.0, colors::RED
         );
     }
@@ -127,7 +129,7 @@ impl Display for PerformanceStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Average: {:?}, Median: {:?}, Worst 1%: {:?}",
+            "Average: {:.2?}, Median: {:.2?}, Worst 1%: {:.2?}",
             self.avg, self.med, self.p99
         )
     }
