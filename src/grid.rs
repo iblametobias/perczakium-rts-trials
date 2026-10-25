@@ -14,6 +14,7 @@ use macroquad::math::{UVec2, IVec2, Vec2};
 /// ```text
 /// index = y * width + x
 /// ```
+#[derive(Default)]
 pub struct Grid<T: Default + Clone> {
     size: IVec2,
     tile_size: f32,

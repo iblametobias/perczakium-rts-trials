@@ -1,205 +1,260 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use macroquad::{color::{self, colors}, math::{Vec2}, shapes};
+use macroquad::{color, math::Vec2, shapes};
 
-const SMALL_F32: f32 = 1e-2;
+use crate::{camera::Camera, spacial_index::{SpacialIndex, SpacialyIndexable}};
 
-#[derive(Default)]
+
+const GRID_CELL_SIZE: f32 = 10.0;
+
+const COLLISION_ITERATIONS: usize = 4;
+const MAX_SOLVER_DRIFT: f32 = 2.0;
+const _: () =
+    assert!(GRID_CELL_SIZE >= 2.0 * TEST_UNIT_COLLIDER.radius + 2.0 * MAX_SOLVER_DRIFT);
+
+const TASK_PRIORITY: f32 = 1.0;
+
+const BLOCK_REACH: f32 = 2.0;
+const BLOCK_CONE: f32 = 0.5;
+const BLOCK_SPEED_FRACTION: f32 = 0.5;
+const BLOCKED_BACKOFF: f32 = 0.5;
+
+const ARRIVAL_RADIUS: f32 = 128.0;
+
+const AVOID_PRIORITY: f32 = 3.0;
+const AVOID_PREDICTION_TIME: f32 = 0.5;
+const AVOID_MARGIN: f32 = 0.8;
+const AVOID_VIEW_RANGE: f32 = 8.0;
+
+
 pub struct Game {
-    entities:       hecs::World,
-    units_dest:     Option<Vec2>,
-    map_border:     Vec2,
-    update_number:  u32,
-    pub formation_spacing_multiplier: f32,
+    pub entities: hecs::World,
+    map_border:   Vec2,
+    spacial_grid: SpacialIndex<Body>,
 }
 
 impl Game {
     pub fn new(map_border: Vec2) -> Self {
         Self {
+            entities:     hecs::World::new(),
             map_border,
-            ..Default::default()
+            spacial_grid: SpacialIndex::new(map_border, GRID_CELL_SIZE),
         }
     }
 
     pub fn update(&mut self, delta_time: Duration) {
         let dt = delta_time.as_secs_f32();
 
-        for (pos, prev_pos, vel, prev_vel) in self.entities
-            .query_mut::<(&Position, &mut PreviousPosition, &Velocity, &mut PreviousVelocity)>() {
-            prev_pos.0 = pos.0;
-            prev_vel.0 = vel.0;
-        }
+        self.store_previous_positions();
 
-        // FORMATIONLESS UNITS
+        self.rebuild_spacial_grid();
+        self.steer_and_integrate(dt);
+        self.clamp_to_map();
 
-        let avoidance_prediction_time = 6f32;
-        let avoidance_margin = 4f32;
-        let avoidance_view_range = 8f32;
-        let avoidance_priority = 3f32;
-
-        for (this, pos, vel, f, col, spec) in self.entities
-            .query::<(hecs::Entity, &Position, &Velocity, &mut Forces, &Collider, &MovementForce)>().iter() {
-            let mut avoidance = Vec2::ZERO;
-
-            for (other, pos_other, vel_other, col_other) in self.entities
-                .query::<(hecs::Entity, &PreviousPosition, &PreviousVelocity, &Collider)>().iter() {
-                if this == other { continue; }
-
-                let rel_pos = pos_other.0 - pos.0;
-
-                if rel_pos.length_squared() > avoidance_view_range.powi(2) { continue; }
-
-                let rel_vel = vel_other.0 - vel.0;
-                let rel_speed_sq = rel_vel.length_squared();
-
-                let t = if rel_speed_sq > SMALL_F32 {
-                    (-rel_pos.dot(rel_vel) / rel_speed_sq)
-                    .clamp(0.0, avoidance_prediction_time)
-                } else { 0.0 };
-
-                let safe_distance = col.radius + col_other.radius + avoidance_margin;
-
-                let future_offset = rel_pos + rel_vel * t;
-                let future_dist = future_offset.length();
-
-                if future_dist < safe_distance {
-                    let strength = 1.0 - future_dist / safe_distance;
-                    avoidance += -future_offset.normalize_or_zero() * strength;
-                }
-            }
-
-            avoidance = avoidance.clamp_length_max(1.0);
-
-            let task_direction = match self.units_dest {
-                Some(d) => (d - pos.0).clamp_length_max(1.0),
-                None => Vec2::ZERO,
-            };
-
-            let movement = (task_direction + avoidance * avoidance_priority).clamp_length_max(1.0);
-
-            f.0 += movement * spec.force;
-        }
-
-        let resistance = 1.0 - GLOBAL_RESISTANCE.powf(dt);
-
-        for (pos, v, f, m) in self.entities
-            .query_mut::<(&mut Position, &mut Velocity, &mut Forces, &Mass)>() {
-            v.0 += f.0 / m.0 * dt;
-            f.0 = Vec2::ZERO;
-            v.0 *= 1.0 - resistance;
-            pos.0 += v.0 * dt;
-        }
-
-        for (pos, col) in self.entities
-            .query_mut::<(&mut Position, &Collider)>() {
-            let rr = Vec2::splat(col.radius);
-            pos.0 = pos.0.clamp(rr, self.map_border - rr);
-        }
-
-        for _ in 0..2 {
+        for _ in 0..COLLISION_ITERATIONS {
+            self.rebuild_spacial_grid();
             self.resolve_collisions();
-        }
 
-        self.update_number += 1;
+            self.clamp_to_map();
+        }
     }
 
-    pub fn render(&self) {
-        for (&Position(Vec2 { x, y }), &Collider { radius }) in self
-            .entities
-            .query::<(&Position, &Collider)>()
-            .without::<&TeamMember>()
+    pub fn render(&self, alpha: f32, camera: &Camera) {
+        for (pos, prev, col, team) in self.entities
+            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
             .iter()
         {
-            shapes::draw_circle(x, y, radius, colors::WHITE);
-        }
+            let color = team
+                .and_then(|t| self.entities.get::<&TeamColor>(t.0).ok())
+                .map_or(color::WHITE, |c| c.0);
 
-        for (&Position(Vec2 { x, y }), &Collider { radius }, team) in self
-            .entities
-            .query::<(&Position, &Collider, &TeamMember)>()
-            .iter()
-        {
-            let color = self
-                .entities
-                .get::<&TeamColor>(team.0).unwrap().0;
-
-            shapes::draw_circle(x, y, radius, color);
+            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+            shapes::draw_circle(p.x, p.y, col.radius * camera.zoom, color);
         }
     }
 
     pub fn spawn_team(&mut self, color: color::Color) -> hecs::Entity {
-        self.entities.spawn((TeamColor(color), ))
+        self.entities.spawn((TeamColor(color),))
     }
 
     pub fn spawn_unit(&mut self, pos: Vec2, team: TeamMember) -> hecs::Entity {
         self.entities.spawn(test_unit_builder(pos, team).build())
     }
 
-    pub fn set_task(&mut self, destination: Vec2) {
-        self.units_dest = Some(destination);
+    pub fn set_task(&mut self, destination: Vec2, team: hecs::Entity) {
+        self.entities
+            .insert_one(team, TeamTask { destination, _attack: false })
+            .unwrap();
     }
 
-    pub fn unset_task(&mut self) {
-        self.units_dest = None;
+    pub fn unset_task(&mut self, team: hecs::Entity) {
+        let _ = self.entities.remove_one::<TeamTask>(team);
+    }
+
+    fn store_previous_positions(&mut self) {
+        for (pos, prev) in self.entities.query_mut::<(&Position, &mut PreviousPosition)>() {
+            prev.0 = pos.0;
+        }
+    }
+
+    fn steer_and_integrate(&mut self, dt: f32) {
+
+        let destinations: HashMap<hecs::Entity, Vec2> = self.entities
+            .query::<(hecs::Entity, &TeamTask)>()
+            .iter()
+            .map(|(e, t)| (e, t.destination))
+            .collect();
+
+        let grid = &self.spacial_grid;
+
+        for (this, pos, vel, mass, thrust, drag, col, team) in self.entities.query_mut::<(
+            hecs::Entity,
+            &mut Position,
+            &mut Velocity,
+            &Mass,
+            &Thrust,
+            &Resistance,
+            &Collider,
+            &TeamMember,
+        )>() {
+            let task = destinations
+                .get(&team.0)
+                .map_or(Vec2::ZERO, |&dest| ((dest - pos.0) / ARRIVAL_RADIUS).clamp_length_max(1.0));
+
+            let (avoid, blockers) = avoidance(
+                grid, this, pos.0, vel.0, col.radius, mass.0,
+                task.normalize_or_zero(),
+                thrust.0 / drag.0,                 // terminal speed
+            );
+
+            let task = task / (1.0 + BLOCKED_BACKOFF * blockers as f32);
+
+            let steer = (task * TASK_PRIORITY + avoid * AVOID_PRIORITY).clamp_length_max(1.0);
+            let force = steer * thrust.0 - vel.0 * drag.0;
+
+            vel.0 += force / mass.0 * dt;
+            pos.0 += vel.0 * dt;
+        }
     }
 
     fn resolve_collisions(&mut self) {
-        // TODO: Use mass in collisions
-        for (this, Position(pos), Velocity(vel), col)
-        in self.entities.query::<(hecs::Entity, &mut Position, &mut Velocity, &Collider)>().iter() {
-            let mut push = Vec2::ZERO;
-            let mut contacts = 0u32;
+        let border = self.map_border;
 
-            for (other, &PreviousPosition(pos_other), col_other)
-            in self.entities.query::<(hecs::Entity, &PreviousPosition, &Collider)>().iter() {
-                if this == other { continue; }
+        for _ in 0..COLLISION_ITERATIONS {
+            self.spacial_grid.for_each_pair_mut(|a, b| {
+                let delta = a.position - b.position;
+                let min = a.radius + b.radius;
+                let d2 = delta.length_squared();
+                if d2 >= min * min { return; }
 
-                let min_distance = col.radius + col_other.radius;
+                let d = d2.sqrt();
+                let n = if d > 1e-6 { delta / d } else { Vec2::X };
+                let wa = b.mass / (a.mass + b.mass);
+                let pen = min - d;
 
-                let delta = *pos - pos_other;
-                let distance = delta.length();
-                let direction = delta.normalize_or(
-                    if this > other { Vec2::X } else { Vec2::NEG_X }
-                );
+                a.position += n * pen * wa;
+                b.position -= n * pen * (1.0 - wa);
 
-                let penetration = min_distance - distance;
-
-                if penetration <= 0.0 { continue; }
-
-                let vn = vel.dot(direction);
-                if vn < 0.0 {
-                    *vel -= direction * vn;
+                let closing = (a.velocity - b.velocity).dot(n);
+                if closing < 0.0 {
+                    a.velocity -= n * closing * wa;
+                    b.velocity += n * closing * (1.0 - wa);
                 }
-                let displacement = penetration * direction / 2.0;
-                push += displacement;
-                contacts += 1;
-            }
+            });
 
-            if contacts > 0 {
-                *pos += push / contacts as f32;
+            for (b, home) in self.spacial_grid.values_with_home_mut() {
+                let p = home + (b.position - home).clamp_length_max(MAX_SOLVER_DRIFT);
+                let r = Vec2::splat(b.radius);
+                b.position = p.clamp(r, border - r);
+            }
+        }
+
+        for b in self.spacial_grid.values() {
+            if let Ok((pos, vel)) =
+                self.entities.query_one_mut::<(&mut Position, &mut Velocity)>(b.entity)
+            {
+                pos.0 = b.position;
+                vel.0 = b.velocity;
             }
         }
     }
 
-
-
-    /// True once every 5 updates
-    fn sparse_update(&self) -> bool {
-        self.update_number % 5 == 0
+    fn clamp_to_map(&mut self) {
+        let border = self.map_border;
+        for (pos, col) in self.entities.query_mut::<(&mut Position, &Collider)>() {
+            let r = Vec2::splat(col.radius);
+            pos.0 = pos.0.clamp(r, border - r);
+        }
     }
 
-    /// True once every 20 updates
-    fn sparsererer_update(&self) -> bool {
-        self.update_number % 20 == 0
+    fn rebuild_spacial_grid(&mut self) {
+        self.spacial_grid.rebuild(
+            &mut self.entities.query_mut::<BodyQuery>().into_iter().map(Body::from)
+        );
     }
 }
+
+
+fn avoidance(
+    grid:      &SpacialIndex<Body>,
+    this:      hecs::Entity,
+    pos:       Vec2,
+    vel:       Vec2,
+    radius:    f32,
+    mass:      f32,
+    task_dir:  Vec2,
+    max_speed: f32,
+) -> (Vec2, u32) {
+    let mut sum = Vec2::ZERO;
+    let mut blockers = 0u32;
+
+    grid.for_each_near(pos, AVOID_VIEW_RANGE, |other| {
+        if other.entity == this { return; }
+
+        let rel_pos = other.position - pos;
+        let dist_sq = rel_pos.length_squared();
+        if dist_sq > AVOID_VIEW_RANGE * AVOID_VIEW_RANGE { return; }
+
+        let reach = BLOCK_REACH * (radius + other.radius);
+        if dist_sq < reach * reach
+            && rel_pos.dot(task_dir) > BLOCK_CONE * dist_sq.sqrt()
+            && other.velocity.dot(task_dir) < BLOCK_SPEED_FRACTION * max_speed
+        {
+            blockers += 1;
+        }
+
+        let rel_vel = other.velocity - vel;
+        let rel_speed_sq = rel_vel.length_squared();
+
+
+        let t = if rel_speed_sq > 1e-3 {
+            (-rel_pos.dot(rel_vel) / rel_speed_sq).clamp(0.0, AVOID_PREDICTION_TIME)
+        } else {
+            0.0
+        };
+
+        let safe_distance = radius + other.radius + AVOID_MARGIN;
+        let future_offset = rel_pos + rel_vel * t;
+        let future_dist = future_offset.length();
+
+        if future_dist < safe_distance {
+            let strength = (1.0 - future_dist / safe_distance) * other.mass / mass;
+            sum -= future_offset.normalize_or_zero() * strength;
+        }
+    });
+
+    (sum.clamp_length_max(1.0), blockers)
+}
+
+
+
+pub struct Unit;
 
 #[derive(hecs::Bundle)]
 pub struct KineticBody {
     pub c_position: Position,
     pub p_position: PreviousPosition,
     pub c_velocity: Velocity,
-    pub p_velocity: PreviousVelocity,
-    pub forces:     Forces,
     pub mass:       Mass,
 }
 
@@ -207,88 +262,117 @@ pub struct KineticBody {
 pub struct Position(pub Vec2);
 #[derive(Default, Debug, Clone, Copy)]
 pub struct PreviousPosition(pub Vec2);
-
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Velocity(pub Vec2);
-#[derive(Default, Debug, Clone, Copy)]
-pub struct PreviousVelocity(pub Vec2);
-
-#[derive(Default, Debug, Clone, Copy)]
-pub struct Forces(pub Vec2);
-
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Mass(pub f32);
 
 #[derive(Debug, Clone, Copy)]
 pub struct TeamMember(pub hecs::Entity);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct TeamColor(pub color::Color);
 
-#[derive(Default)]
+#[derive(Default, Debug, Clone, Copy)]
+pub struct TeamTask {
+    destination: Vec2,
+    _attack:     bool,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
 pub struct Collider {
-    radius: f32
+    radius: f32,
 }
 
-pub struct MovementForce {
-    force:  f32,
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Thrust(f32);
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Resistance(f32);
+
+
+const REACH_FRACTION: f32 = 0.95;
+
+fn get_unit_movement_spec(
+    acceleration_time: f32,
+    maximum_speed:     f32,
+    mass:              Mass,
+) -> (Thrust, Resistance) {
+    let tau = acceleration_time / -(1.0 - REACH_FRACTION).ln();
+
+    let resistance = mass.0 / tau;
+    let thrust = resistance * maximum_speed;
+
+    (Thrust(thrust), Resistance(resistance))
 }
-
-impl MovementForce {
-    /// Temporary vibe coded version
-    fn new(
-        mass: Mass,             // mu
-        speed: f32,             // u/second
-        acceleration_time: f32, // seconds
-        resistance: f32,        // fraction of velocity kept after 1 second
-    ) -> Self {
-        let m = mass.0; // adjust to however Mass exposes its f32
-        let t = acceleration_time;
-
-        // drag: v' = F/m - k*v, with e^-k = resistance
-        let k = -resistance.clamp(1e-6, 1.0).ln();
-
-        // v(t) = F/(m*k) * (1 - e^(-k*t)) = F/(m*k) * (1 - resistance^t)
-        // solve v(acceleration_time) = speed for F
-        let force = if k < 1e-6 {
-            m * speed / t // no drag limit: F = m*v/t
-        } else {
-            m * k * speed / (1.0 - (-k * t).exp())
-        };
-
-        Self { force }
-    }
-}
-
-/// Fraction of velocity that remains after 1 second
-const GLOBAL_RESISTANCE: f32 = 0.1;
 
 const TEST_UNIT_MASS: Mass = Mass(1.0);
-const TEST_UNIT_SPEED: f32 = 30.0;
-const TEST_UNIT_ACCELERATION_TIME: f32 = 1.0;
-const TEST_UNIT_COLLIDER: Collider = Collider { radius: 2.71 };
+const TEST_UNIT_SPEED: f32 = 20.0;
+const TEST_UNIT_ACCELERATION_TIME: f32 = 0.5;
+const TEST_UNIT_COLLIDER: Collider = Collider { radius: 1.6 };
 
 fn test_unit_builder(pos: Vec2, team: TeamMember) -> hecs::EntityBuilder {
     let mut builder = hecs::EntityBuilder::new();
-
-    builder.add_bundle(
-        KineticBody {
+    builder
+        .add(Unit)
+        .add_bundle(KineticBody {
             c_position: Position(pos),
             p_position: PreviousPosition(pos),
             c_velocity: Velocity::default(),
-            p_velocity: PreviousVelocity::default(),
             mass:       TEST_UNIT_MASS,
-            forces:     Forces::default()
-        }
-    );
-    builder.add(TEST_UNIT_COLLIDER);
-    builder.add(MovementForce::new(
-        TEST_UNIT_MASS,
-        TEST_UNIT_SPEED,
-        TEST_UNIT_ACCELERATION_TIME,
-        GLOBAL_RESISTANCE
-    ));
-    builder.add(team);
+        })
+        .add(TEST_UNIT_COLLIDER)
+        .add_bundle(get_unit_movement_spec(
+            TEST_UNIT_ACCELERATION_TIME,
+            TEST_UNIT_SPEED,
+            TEST_UNIT_MASS,
+        ))
+        .add(team);
 
     builder
+}
+
+
+#[derive(hecs::Query)]
+pub struct BodyQuery<'a> {
+    pub position: &'a Position,
+    pub velocity: &'a Velocity,
+    pub collider: &'a Collider,
+    pub mass:     &'a Mass,
+    pub entity:   hecs::Entity,
+}
+
+#[derive(Clone, Copy)]
+pub struct Body {
+    pub position: Vec2,
+    pub velocity: Vec2,
+    pub radius:   f32,
+    pub mass:     f32,
+    pub entity:   hecs::Entity,
+}
+
+impl SpacialyIndexable for Body {
+    fn position(&self) -> Vec2 {
+        self.position
+    }
+
+    const DUMMY: Self = Self {
+        position: Vec2::ZERO,
+        velocity: Vec2::ZERO,
+        radius:   0.0,
+        mass:     0.0,
+        entity:   hecs::Entity::DANGLING,
+    };
+}
+
+impl<'a> From<BodyQuery<'a>> for Body {
+    fn from(q: BodyQuery<'a>) -> Self {
+        Self {
+            position: q.position.0,
+            velocity: q.velocity.0,
+            radius:   q.collider.radius,
+            mass:     q.mass.0,
+            entity:   q.entity,
+        }
+    }
 }
