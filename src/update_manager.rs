@@ -99,7 +99,11 @@ impl Profiler {
         );
     }
 
-    fn measure_tick(&mut self, mut tick: impl FnMut()) {
+    pub fn record_tick(&mut self, time: Duration) {
+        self.tick_times.push(time);
+    }
+
+    pub fn measure_tick(&mut self, mut tick: impl FnMut()) {
         let t = Instant::now();
         tick();
         self.tick_times.push(t.elapsed());

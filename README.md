@@ -2,14 +2,12 @@
 
 | Key / Input | Action |
 |---|---|
-| `1`–`4` | Select a team |
+| `1`/`2`/`3`/`4` | Select a team |
 | `Right Click` | Set the selected team's target |
 | `E` | Clear the selected team's target |
 | `Left Click` | Deselect team |
 | `F1` | Cycle team targets |
-| `=` | Double simulation speed |
-| `-` | Halve simulation speed |
-| `Quit` | Exit and print profiler statistics |
+| `Escape`/`Quit` | Exit and print profiler statistics |
 
 ## Defaults
 

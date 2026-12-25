@@ -2,10 +2,10 @@ use std::{collections::HashMap, time::Duration};
 
 use macroquad::{color, math::Vec2, shapes};
 
-use crate::{camera::Camera, spacial_index::{SpacialIndex, SpacialyIndexable}};
+use crate::{camera::Camera, spacial_index::{SpacialIndex, SpacialyIndexable}, update_manager::Profiler};
 
 
-const GRID_CELL_SIZE: f32 = 10.0;
+const GRID_CELL_SIZE: f32 = 8.0;
 
 const COLLISION_ITERATIONS: usize = 4;
 const MAX_SOLVER_DRIFT: f32 = 2.0;
@@ -28,17 +28,27 @@ const AVOID_VIEW_RANGE: f32 = 8.0;
 
 
 pub struct Game {
-    pub entities: hecs::World,
-    map_border:   Vec2,
-    spacial_grid: SpacialIndex<Body>,
+    pub entities:   hecs::World,
+    map_border:     Vec2,
+    spacial_grid:   SpacialIndex<Body>,
+    pairs:          Vec<(u32, u32)>,
+    profilers:      HashMap<&'static str, Profiler>,
 }
 
 impl Game {
     pub fn new(map_border: Vec2) -> Self {
+        let mut p = HashMap::new();
+
+        p.insert("rebuild_spacial_grid", Profiler::new());
+        p.insert("steer_and_integrate", Profiler::new());
+        p.insert("resolve_collisions", Profiler::new());
+
         Self {
-            entities:     hecs::World::new(),
             map_border,
-            spacial_grid: SpacialIndex::new(map_border, GRID_CELL_SIZE),
+            entities:       hecs::World::new(),
+            pairs:          Vec::new(),
+            spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
+            profilers:      p
         }
     }
 
@@ -47,16 +57,15 @@ impl Game {
 
         self.store_previous_positions();
 
-        self.rebuild_spacial_grid();
-        self.steer_and_integrate(dt);
+        self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
+        self.measure("steer_and_integrate", |g| g.steer_and_integrate(dt));
         self.clamp_to_map();
 
-        for _ in 0..COLLISION_ITERATIONS {
-            self.rebuild_spacial_grid();
-            self.resolve_collisions();
-
-            self.clamp_to_map();
+        for _ in 0..2 {
+            self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
+            self.measure("resolve_collisions", Self::resolve_collisions);
         }
+        self.clamp_to_map();
     }
 
     pub fn render(&self, alpha: f32, camera: &Camera) {
@@ -98,7 +107,6 @@ impl Game {
     }
 
     fn steer_and_integrate(&mut self, dt: f32) {
-
         let destinations: HashMap<hecs::Entity, Vec2> = self.entities
             .query::<(hecs::Entity, &TeamTask)>()
             .iter()
@@ -107,7 +115,9 @@ impl Game {
 
         let grid = &self.spacial_grid;
 
-        for (this, pos, vel, mass, thrust, drag, col, team) in self.entities.query_mut::<(
+        use rayon::prelude::*;
+
+        self.entities.query_mut::<(
             hecs::Entity,
             &mut Position,
             &mut Velocity,
@@ -116,56 +126,75 @@ impl Game {
             &Resistance,
             &Collider,
             &TeamMember,
-        )>() {
-            let task = destinations
-                .get(&team.0)
-                .map_or(Vec2::ZERO, |&dest| ((dest - pos.0) / ARRIVAL_RADIUS).clamp_length_max(1.0));
+        )>().into_iter_batched(256)
+            .par_bridge()
+            .for_each(|batch|
+                for (this, pos, vel, mass, thrust, drag, col, team) in batch {
+                let task = destinations
+                    .get(&team.0)
+                    .map_or(Vec2::ZERO, |&dest| ((dest - pos.0) / ARRIVAL_RADIUS).clamp_length_max(1.0));
 
-            let (avoid, blockers) = avoidance(
-                grid, this, pos.0, vel.0, col.radius, mass.0,
-                task.normalize_or_zero(),
-                thrust.0 / drag.0,                 // terminal speed
-            );
+                let (avoid, blockers) = avoidance(
+                    grid, this, pos.0, vel.0, col.radius, mass.0,
+                    task.normalize_or_zero(),
+                    thrust.0 / drag.0,
+                );
 
-            let task = task / (1.0 + BLOCKED_BACKOFF * blockers as f32);
+                let task = task / (1.0 + BLOCKED_BACKOFF * blockers as f32);
 
-            let steer = (task * TASK_PRIORITY + avoid * AVOID_PRIORITY).clamp_length_max(1.0);
-            let force = steer * thrust.0 - vel.0 * drag.0;
+                let steer = (task * TASK_PRIORITY + avoid * AVOID_PRIORITY).clamp_length_max(1.0);
+                let force = steer * thrust.0 - vel.0 * drag.0;
 
-            vel.0 += force / mass.0 * dt;
-            pos.0 += vel.0 * dt;
+                vel.0 += force / mass.0 * dt;
+                pos.0 += vel.0 * dt;
+            },
+        );
+    }
+
+    fn solve_pair(a: &mut Body, b: &mut Body) {
+        let delta = a.position - b.position;
+        let min = a.radius + b.radius;
+        let d2 = delta.length_squared();
+        if d2 >= min * min { return; }
+
+        let d = d2.sqrt();
+        let n = if d > 1e-6 { delta / d } else { Vec2::X };
+        let wa = b.mass / (a.mass + b.mass);
+        let pen = min - d;
+
+        a.position += n * pen * wa;
+        b.position -= n * pen * (1.0 - wa);
+
+        let closing = (a.velocity - b.velocity).dot(n);
+        if closing < 0.0 {
+            a.velocity -= n * closing * wa;
+            b.velocity += n * closing * (1.0 - wa);
         }
     }
 
     fn resolve_collisions(&mut self) {
-        let border = self.map_border;
+        self.pairs.clear();
+        let values = self.spacial_grid.values();
+        let pairs = &mut self.pairs;
+        self.spacial_grid.for_each_pair(|i, j| {
+            let (a, b) = (&values[i], &values[j]);
+            let reach = a.radius + b.radius + 2.0 * MAX_SOLVER_DRIFT;
+            if a.position.distance_squared(b.position) < reach * reach {
+                pairs.push((i as u32, j as u32));
+            }
+        });
 
         for _ in 0..COLLISION_ITERATIONS {
-            self.spacial_grid.for_each_pair_mut(|a, b| {
-                let delta = a.position - b.position;
-                let min = a.radius + b.radius;
-                let d2 = delta.length_squared();
-                if d2 >= min * min { return; }
-
-                let d = d2.sqrt();
-                let n = if d > 1e-6 { delta / d } else { Vec2::X };
-                let wa = b.mass / (a.mass + b.mass);
-                let pen = min - d;
-
-                a.position += n * pen * wa;
-                b.position -= n * pen * (1.0 - wa);
-
-                let closing = (a.velocity - b.velocity).dot(n);
-                if closing < 0.0 {
-                    a.velocity -= n * closing * wa;
-                    b.velocity += n * closing * (1.0 - wa);
-                }
-            });
+            let values = self.spacial_grid.values_mut();
+            for (i, j) in self.pairs.iter().map(|&(i, j)| (i as usize, j as usize)) {
+                let (l, r) = values.split_at_mut(j);
+                Self::solve_pair(&mut l[i], &mut r[0]);
+            }
 
             for (b, home) in self.spacial_grid.values_with_home_mut() {
                 let p = home + (b.position - home).clamp_length_max(MAX_SOLVER_DRIFT);
                 let r = Vec2::splat(b.radius);
-                b.position = p.clamp(r, border - r);
+                b.position = p.clamp(r, self.map_border - r);
             }
         }
 
@@ -192,8 +221,18 @@ impl Game {
             &mut self.entities.query_mut::<BodyQuery>().into_iter().map(Body::from)
         );
     }
-}
 
+    fn measure(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        let t = std::time::Instant::now();
+        f(self);
+        let elapsed = t.elapsed();
+        self.profilers.get_mut(name).unwrap().record_tick(elapsed);
+    }
+
+    pub fn take_profilers(&mut self) -> HashMap<&str, Profiler> {
+        std::mem::take(&mut self.profilers)
+    }
+}
 
 fn avoidance(
     grid:      &SpacialIndex<Body>,
@@ -245,7 +284,6 @@ fn avoidance(
 
     (sum.clamp_length_max(1.0), blockers)
 }
-
 
 
 pub struct Unit;

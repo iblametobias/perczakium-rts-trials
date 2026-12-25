@@ -5,6 +5,10 @@ use perczakium_rts_trials::{camera::Camera, game::{Game, TeamColor, TeamMember},
 async fn main() {
     input::prevent_quit();
 
+    #[allow(unused_assignments)]
+    let mut display_size = Vec2::ZERO;
+    let mut fullscreen = false;
+
     let map_border = vec2(1920.0, 1080.0);
     let mut game = Game::new(map_border);
     let mut camera = Camera::new(map_border / 2.0);
@@ -76,11 +80,26 @@ async fn main() {
     let unit_count = game.entities.query_mut::<&perczakium_rts_trials::game::Unit>().into_iter().len();
     eprintln!("Unit count: {}", unit_count);
 
+
     loop {
-        if input::is_quit_requested() {
+        display_size = macroquad::miniquad::window::screen_size().into();
+
+        if input::is_quit_requested() | input::is_key_pressed(input::KeyCode::Escape) {
             let perf = update_manager.take_profiler().get_stats();
-            eprintln!("{}", perf);
+
+            eprintln!("|Benchmark|{unit_count}|{:.2?}|{:.2?}|{:.2?}|", perf.avg, perf.med, perf.p99);
+            eprintln!("update\n{}\n", perf);
+
+            for (name, p) in game.take_profilers().into_iter() {
+                eprintln!("{name}\n{}\n", p.get_stats());
+            }
+
             break;
+        }
+
+        if input::is_key_pressed(input::KeyCode::F11) | input::is_key_pressed(input::KeyCode::F) {
+            fullscreen.toggle();
+            macroquad::miniquad::window::set_fullscreen(fullscreen);
         }
 
         if input::is_key_pressed(input::KeyCode::Key1) {
@@ -122,14 +141,14 @@ async fn main() {
             currently_selected = None;
         }
 
-        camera.position = input::mouse_position().into();
+        camera.position = map_border / display_size * Vec2::from(input::mouse_position());
         camera.zoom *= 1.2f32.powf(input::mouse_wheel().1);
 
         if let Some(selected) = currently_selected {
             let &TeamColor(color) = game.entities.query_one_mut::<&TeamColor>(teams[selected]).unwrap();
             text::draw_text(
                 "Selected",
-                22.0, map_border.y - 22.0,
+                22.0, display_size.y - 22.0,
                 20.0,
                 color
             );

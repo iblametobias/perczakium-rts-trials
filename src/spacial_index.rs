@@ -43,6 +43,8 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
             .clamp(IVec2::ZERO, self.dimensions - IVec2::ONE)
     }
 
+    #[inline]
+    #[must_use]
     pub fn position_to_index(&self, position: Vec2) -> usize {
         let cell = self.position_to_cell(position);
         (cell.y * self.dimensions.x + cell.x) as usize
@@ -52,7 +54,6 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
         self.staging.clear();
         self.cell_of.clear();
         self.start.fill(0);
-
 
         for item in items {
             let cell = self.position_to_index(item.position());
@@ -67,7 +68,6 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
             return;
         }
 
-
         let cells = self.cursor.len();
         for i in 0..cells {
             self.start[i + 1] += self.start[i];
@@ -75,7 +75,6 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
         self.cursor.copy_from_slice(&self.start[..cells]);
 
         debug_assert_eq!(self.start[cells], self.staging.len());
-
 
         self.values.clear();
         self.values.resize(self.staging.len(), T::DUMMY);
@@ -118,7 +117,7 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
         self.values.iter_mut().zip(self.home.iter().copied())
     }
 
-    pub fn for_each_pair_mut(&mut self, mut f: impl FnMut(&mut T, &mut T)) {
+    pub fn for_each_pair(&self, mut f: impl FnMut(usize, usize)) {
         let cols = self.dimensions.x as usize;
         let rows = self.dimensions.y as usize;
 
@@ -128,30 +127,17 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
                 let (a0, a1) = (self.start[a], self.start[a + 1]);
                 if a0 == a1 { continue; }
 
-
                 for i in a0..a1 {
-                    let (l, r) = self.values.split_at_mut(i + 1);
-                    let x = &mut l[i];
-                    for y in &mut r[..a1 - i - 1] {
-                        f(x, y);
-                    }
+                    for j in i + 1..a1 { f(i, j); }
                 }
-
-
 
                 for (dx, dy) in [(1isize, 0isize), (-1, 1), (0, 1), (1, 1)] {
                     let (nx, ny) = (cx as isize + dx, cy as isize + dy);
                     if nx < 0 || nx >= cols as isize || ny >= rows as isize { continue; }
 
                     let b = ny as usize * cols + nx as usize;
-                    let (b0, b1) = (self.start[b], self.start[b + 1]);
-                    if b0 == b1 { continue; }
-
-                    let (l, r) = self.values.split_at_mut(b0);
-                    for x in &mut l[a0..a1] {
-                        for y in &mut r[..b1 - b0] {
-                            f(x, y);
-                        }
+                    for i in a0..a1 {
+                        for j in self.start[b]..self.start[b + 1] { f(i, j); }
                     }
                 }
             }
