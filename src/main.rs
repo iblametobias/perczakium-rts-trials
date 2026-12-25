@@ -1,5 +1,5 @@
 use macroquad::{color::colors, input, math::{Vec2, ivec2, vec2}, text};
-use perczakium_rts_trials::{camera::Camera, game::{Game, TeamColor, TeamMember}, update_manager::UpdateManager};
+use perczakium_rts_trials::{camera::Camera, map::Tile, game::{Game, TeamColor, TeamMember}, update_manager::UpdateManager};
 
 #[macroquad::main("RTS Trials")]
 async fn main() {
@@ -12,6 +12,14 @@ async fn main() {
     let map_border = vec2(1920.0, 1080.0);
     let mut game = Game::new(map_border);
     let mut camera = Camera::new(map_border / 2.0);
+
+    for (min, max) in [
+        (vec2(944.0, 272.0),  vec2(976.0, 808.0)),
+        (vec2(400.0, 528.0),  vec2(760.0, 552.0)),
+        (vec2(1160.0, 528.0), vec2(1520.0, 552.0)),
+    ] {
+        game.map.fill_rect(min, max, Tile::Wall);
+    }
 
     let teams = [
         game.spawn_team(colors::RED),
@@ -117,6 +125,13 @@ async fn main() {
 
         if input::is_key_pressed(input::KeyCode::F1) {
             change_task(&mut game);
+        }
+
+        // hold B to build walls, V to erase them
+        for (key, tile) in [(input::KeyCode::B, Tile::Wall), (input::KeyCode::V, Tile::Open)] {
+            if input::is_key_down(key) {
+                game.set_tile(camera.to_world_position(input::mouse_position().into()), tile);
+            }
         }
 
         update_manager.update(|dt| {

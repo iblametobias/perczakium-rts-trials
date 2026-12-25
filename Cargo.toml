@@ -2,9 +2,10 @@
 name = "perczakium-rts-trials"
 version = "0.1.0"
 edition = "2024"
+default-run = "perczakium-rts-trials"
 
 [dependencies]
-hecs = { version = "0.11.2", features = ["macros", "serde"] }
+hecs = { version = "0.11.4", features = ["macros"] }
 macroquad = "0.4.16"
 rayon = "1.12.0"
 # renet = "2.0.0"

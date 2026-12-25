@@ -2,7 +2,9 @@ use std::{collections::HashMap, time::Duration};
 
 use macroquad::{color, math::Vec2, shapes};
 
-use crate::{camera::Camera, spacial_index::{SpacialIndex, SpacialyIndexable}, update_manager::Profiler};
+
+use crate::{camera::Camera, map::{FlowField, Map, TILE_SIZE, Tile}, spatial_index::{SpacialIndex, SpacialyIndexable}, update_manager::Profiler};
+
 
 
 const GRID_CELL_SIZE: f32 = 8.0;
@@ -30,6 +32,9 @@ const AVOID_VIEW_RANGE: f32 = 8.0;
 pub struct Game {
     pub entities:   hecs::World,
     map_border:     Vec2,
+    pub map:        Map,
+    flows:          HashMap<hecs::Entity, FlowField>,
+    map_dirty:      bool,
     spacial_grid:   SpacialIndex<Body>,
     pairs:          Vec<(u32, u32)>,
     profilers:      HashMap<&'static str, Profiler>,
@@ -42,9 +47,13 @@ impl Game {
         p.insert("rebuild_spacial_grid", Profiler::new());
         p.insert("steer_and_integrate", Profiler::new());
         p.insert("resolve_collisions", Profiler::new());
+        p.insert("flow_fields", Profiler::new());
 
         Self {
             map_border,
+            map:            Map::new(map_border),
+            flows:          HashMap::new(),
+            map_dirty:      false,
             entities:       hecs::World::new(),
             pairs:          Vec::new(),
             spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
@@ -56,6 +65,10 @@ impl Game {
         let dt = delta_time.as_secs_f32();
 
         self.store_previous_positions();
+
+        if std::mem::take(&mut self.map_dirty) {
+            self.measure("flow_fields", Self::rebuild_flow_fields);
+        }
 
         self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
         self.measure("steer_and_integrate", |g| g.steer_and_integrate(dt));
@@ -69,6 +82,14 @@ impl Game {
     }
 
     pub fn render(&self, alpha: f32, camera: &Camera) {
+        for (i, &tile) in (&self.map.tiles).into_iter().enumerate() {
+            if tile == Tile::Wall {
+                let p = camera.to_screen_position(self.map.tiles.index_to_position(i));
+                let s = TILE_SIZE * camera.zoom;
+                shapes::draw_rectangle(p.x, p.y, s, s, color::GRAY);
+            }
+        }
+
         for (pos, prev, col, team) in self.entities
             .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
             .iter()
@@ -78,7 +99,8 @@ impl Game {
                 .map_or(color::WHITE, |c| c.0);
 
             let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
-            shapes::draw_circle(p.x, p.y, col.radius * camera.zoom, color);
+
+            shapes::draw_poly(p.x, p.y, 7, col.radius * camera.zoom, 0., color);
         }
     }
 
@@ -94,10 +116,23 @@ impl Game {
         self.entities
             .insert_one(team, TeamTask { destination, _attack: false })
             .unwrap();
+        self.flows.insert(team, FlowField::new(&self.map, destination));
+    }
+
+    pub fn set_tile(&mut self, position: Vec2, tile: Tile) {
+        self.map_dirty |= self.map.set(position, tile);
+    }
+
+    /// Call after editing `map` directly
+    pub fn rebuild_flow_fields(&mut self) {
+        for (team, task) in self.entities.query_mut::<(hecs::Entity, &TeamTask)>() {
+            self.flows.insert(team, FlowField::new(&self.map, task.destination));
+        }
     }
 
     pub fn unset_task(&mut self, team: hecs::Entity) {
         let _ = self.entities.remove_one::<TeamTask>(team);
+        self.flows.remove(&team);
     }
 
     fn store_previous_positions(&mut self) {
@@ -107,13 +142,8 @@ impl Game {
     }
 
     fn steer_and_integrate(&mut self, dt: f32) {
-        let destinations: HashMap<hecs::Entity, Vec2> = self.entities
-            .query::<(hecs::Entity, &TeamTask)>()
-            .iter()
-            .map(|(e, t)| (e, t.destination))
-            .collect();
-
         let grid = &self.spacial_grid;
+        let flows = &self.flows;
 
         use rayon::prelude::*;
 
@@ -130,9 +160,9 @@ impl Game {
             .par_bridge()
             .for_each(|batch|
                 for (this, pos, vel, mass, thrust, drag, col, team) in batch {
-                let task = destinations
+                let task = flows
                     .get(&team.0)
-                    .map_or(Vec2::ZERO, |&dest| ((dest - pos.0) / ARRIVAL_RADIUS).clamp_length_max(1.0));
+                    .map_or(Vec2::ZERO, |flow| flow.steer(pos.0, ARRIVAL_RADIUS));
 
                 let (avoid, blockers) = avoidance(
                     grid, this, pos.0, vel.0, col.radius, mass.0,
@@ -194,7 +224,7 @@ impl Game {
             for (b, home) in self.spacial_grid.values_with_home_mut() {
                 let p = home + (b.position - home).clamp_length_max(MAX_SOLVER_DRIFT);
                 let r = Vec2::splat(b.radius);
-                b.position = p.clamp(r, self.map_border - r);
+                b.position = self.map.collide(p, b.radius).clamp(r, self.map_border - r);
             }
         }
 
@@ -210,9 +240,16 @@ impl Game {
 
     fn clamp_to_map(&mut self) {
         let border = self.map_border;
-        for (pos, col) in self.entities.query_mut::<(&mut Position, &Collider)>() {
+        let map = &self.map;
+        for (pos, vel, col) in self.entities.query_mut::<(&mut Position, &mut Velocity, &Collider)>() {
             let r = Vec2::splat(col.radius);
-            pos.0 = pos.0.clamp(r, border - r);
+            let free = map.collide(pos.0, col.radius);
+
+            // drop the velocity pointing into the wall, so units slide along it
+            let normal = (free - pos.0).normalize_or_zero();
+            vel.0 -= normal * vel.0.dot(normal).min(0.0);
+
+            pos.0 = free.clamp(r, border - r);
         }
     }
 
