@@ -1,6 +1,6 @@
-use std::{collections::{BTreeSet, HashMap}, sync::{Arc, mpsc}, time::Duration};
+use std::{cell::OnceCell, collections::{BTreeSet, HashMap}, sync::{Arc, mpsc}, time::Duration};
 
-use macroquad::{color, math::Vec2, shapes};
+use macroquad::{color, math::Vec2, shapes, texture::{self, DrawTextureParams, Image, Texture2D}};
 
 
 use crate::{camera::Camera, map::{FlowField, Map, TILE_SIZE, Tile}, spatial_index::{SpacialIndex, SpacialyIndexable}, update_manager::Profiler};
@@ -14,12 +14,14 @@ const MAX_SOLVER_DRIFT: f32 = 2.0;
 const _: () =
     assert!(GRID_CELL_SIZE >= 2.0 * TEST_UNIT_COLLIDER.radius + 2.0 * MAX_SOLVER_DRIFT);
 
+const CIRCLE_TEXTURE_SIZE: u16 = 32;
+
 const TASK_PRIORITY: f32 = 1.0;
 
 const BLOCK_REACH: f32 = 2.0;
 const BLOCK_CONE: f32 = 0.5;
-const BLOCK_SPEED_FRACTION: f32 = 0.5;
-const BLOCKED_BACKOFF: f32 = 0.5;
+const BLOCK_SPEED_FRACTION: f32 = 0.8;
+const BLOCKED_BACKOFF: f32 = 0.2;
 
 const ARRIVAL_RADIUS: f32 = 128.0;
 
@@ -70,6 +72,8 @@ pub struct Game {
     spacial_grid:   SpacialIndex<Body>,
     pairs:          Vec<(u32, u32)>,
     profilers:      HashMap<&'static str, Profiler>,
+    /// Made on first render, since headless runs have no graphics context
+    circle:         OnceCell<Texture2D>,
 }
 
 impl Game {
@@ -96,7 +100,8 @@ impl Game {
             entities:       hecs::World::new(),
             pairs:          Vec::new(),
             spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
-            profilers:      p
+            profilers:      p,
+            circle:         OnceCell::new(),
         }
     }
 
@@ -133,6 +138,8 @@ impl Game {
             }
         }
 
+        let circle = self.circle.get_or_init(circle_texture);
+
         for (pos, prev, col, team) in self.entities
             .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
             .iter()
@@ -143,7 +150,12 @@ impl Game {
 
             let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
 
-            shapes::draw_poly(p.x, p.y, 7, col.radius * camera.zoom, 0., color);
+            let r = col.radius * camera.zoom;
+
+            texture::draw_texture_ex(circle, p.x - r, p.y - r, color, DrawTextureParams {
+                dest_size: Some(Vec2::splat(2.0 * r)),
+                ..Default::default()
+            });
         }
     }
 
@@ -423,6 +435,25 @@ impl Game {
     pub fn take_profilers(&mut self) -> HashMap<&str, Profiler> {
         std::mem::take(&mut self.profilers)
     }
+}
+
+/// White antialiased disc, tinted when drawn
+fn circle_texture() -> Texture2D {
+    let size = CIRCLE_TEXTURE_SIZE;
+    let half = size as f32 / 2.0;
+    let mut image = Image::gen_image_color(size, size, color::BLANK);
+
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - half;
+            let dy = y as f32 + 0.5 - half;
+            let alpha = (half - dx.hypot(dy)).clamp(0.0, 1.0);
+
+            image.set_pixel(x as u32, y as u32, color::Color::new(1.0, 1.0, 1.0, alpha));
+        }
+    }
+
+    Texture2D::from_image(&image)
 }
 
 fn avoidance(
