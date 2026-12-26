@@ -24,6 +24,7 @@ pub enum Tile {
     Wall,
 }
 
+#[derive(Clone)]
 pub struct Map {
     pub tiles: Grid<Tile>,
 }

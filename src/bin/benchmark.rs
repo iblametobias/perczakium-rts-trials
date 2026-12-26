@@ -1,9 +1,11 @@
 // Copy to src/bin/benchmark.rs in perczakium-rts-trials.
 // cargo run --release --bin benchmark -- 100000 8 300 scaled
-// Args: units, Rayon threads, measured ticks, scaled|fixed
+// Args: units, Rayon threads, measured ticks, scaled|fixed, wall edit interval, paced|unpaced
+// A wall edit interval of N paints or erases one tile every N ticks, 0 never does.
+// paced sleeps out the rest of each 50 ms tick, as the game does between updates.
 use std::{env, fs, time::{Duration, Instant}};
 use macroquad::{color::colors, math::Vec2};
-use perczakium_rts_trials::game::{Game, TeamMember};
+use perczakium_rts_trials::{game::{Game, TeamMember}, map::{TILE_SIZE, Tile}};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -13,6 +15,9 @@ fn main() {
     let mode = args.get(3).map_or("scaled", String::as_str);
     assert!(units >= 4 && ticks > 0 && threads > 0);
     assert!(matches!(mode, "fixed" | "scaled"));
+    let edit_every: usize = args.get(4).map_or(Ok(0), |s| s.parse()).expect("wall edit interval");
+    let pacing = args.get(5).map_or("unpaced", String::as_str);
+    assert!(matches!(pacing, "paced" | "unpaced"));
 
     rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().expect("Rayon pool");
 
@@ -45,13 +50,23 @@ fn main() {
 
     let dt = Duration::from_millis(50);
     const WARMUP: usize = 20;
-    for _ in 0..WARMUP { game.update(dt); }
-
     let mut samples = Vec::with_capacity(ticks);
-    for _ in 0..ticks {
+    let mut edits = 0;
+    for tick in 0..WARMUP + ticks {
         let start = Instant::now();
+
+        // a 100 tile stroke down the middle, painted and then erased
+        if edit_every != 0 && tick >= WARMUP && tick % edit_every == 0 {
+            let tile = if edits / 100 % 2 == 0 { Tile::Wall } else { Tile::Open };
+            let offset = Vec2::new(0.0, (edits % 100) as f32 * TILE_SIZE);
+            game.set_tile(map * Vec2::new(0.5, 0.15) + offset, tile);
+            edits += 1;
+        }
+
         game.update(dt);
-        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        if tick >= WARMUP { samples.push(start.elapsed().as_secs_f64() * 1000.0); }
+
+        if pacing == "paced" { std::thread::sleep(dt.saturating_sub(start.elapsed())); }
     }
 
     samples.sort_by(f64::total_cmp);
@@ -67,6 +82,8 @@ fn main() {
     let mut phases: Vec<_> = game.take_profilers().into_iter().collect();
     phases.sort_by_key(|(name, _)| *name);
     for (name, profiler) in phases { eprintln!("{name}: {}", profiler.get_stats()); }
+    let (batches, waits) = game.flow_batch_stats();
+    eprintln!("Flow batches (including warmup): {batches}, main thread waited for {waits}");
 
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
         if let Some(line) = status.lines().find(|line| line.starts_with("VmHWM:")) {

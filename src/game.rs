@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::{BTreeSet, HashMap}, sync::{Arc, mpsc}, time::Duration};
 
 use macroquad::{color, math::Vec2, shapes};
 
@@ -25,6 +25,8 @@ const ARRIVAL_RADIUS: f32 = 128.0;
 
 /// Every flow field is refreshed once in this many ticks
 const REPATH_TICKS: usize = 12;
+/// A batch of flow fields is applied this many ticks after it is submitted
+pub const APPLY_DELAY: usize = 3;
 /// A team settling around its goal does not count as a crowd for itself
 const GOAL_CALM_RADIUS: f32 = 160.0;
 const STUCK_SPEED: f32 = 5.0;
@@ -36,6 +38,20 @@ const AVOID_MARGIN: f32 = 0.8;
 const AVOID_VIEW_RANGE: f32 = 8.0;
 
 
+/// Owns everything it reads, so it can run while the game moves on
+struct FlowJob {
+    team:        hecs::Entity,
+    generation:  u32,
+    map:         Arc<Map>,
+    destination: Vec2,
+    load:        Vec<u32>,
+}
+
+struct FlowBatch {
+    apply_tick: usize,
+    fields:     mpsc::Receiver<Vec<(hecs::Entity, u32, FlowField)>>,
+}
+
 pub struct Game {
     pub entities:   hecs::World,
     map_border:     Vec2,
@@ -44,6 +60,13 @@ pub struct Game {
     map_dirty:      bool,
     tick:           usize,
     repath_cursor:  usize,
+    /// Teams waiting for a new flow field
+    pending:        BTreeSet<hecs::Entity>,
+    /// Bumped on every order, to drop fields built for an older one
+    generations:    HashMap<hecs::Entity, u32>,
+    batch:          Option<FlowBatch>,
+    batches:        usize,
+    waits:          usize,
     spacial_grid:   SpacialIndex<Body>,
     pairs:          Vec<(u32, u32)>,
     profilers:      HashMap<&'static str, Profiler>,
@@ -65,6 +88,11 @@ impl Game {
             map_dirty:      false,
             tick:           0,
             repath_cursor:  0,
+            pending:        BTreeSet::new(),
+            generations:    HashMap::new(),
+            batch:          None,
+            batches:        0,
+            waits:          0,
             entities:       hecs::World::new(),
             pairs:          Vec::new(),
             spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
@@ -75,13 +103,15 @@ impl Game {
     pub fn update(&mut self, delta_time: Duration) {
         let dt = delta_time.as_secs_f32();
 
+        self.tick += 1;
         self.store_previous_positions();
 
         if std::mem::take(&mut self.map_dirty) {
-            self.measure("flow_fields", Self::rebuild_flow_fields);
+            self.rebuild_flow_fields();
         } else {
             self.repath();
         }
+        self.update_flow_fields();
 
         self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
         self.measure("steer_and_integrate", |g| g.steer_and_integrate(dt));
@@ -129,7 +159,8 @@ impl Game {
         self.entities
             .insert_one(team, TeamTask { destination, _attack: false })
             .unwrap();
-        self.build_flow(team, destination);
+        *self.generations.entry(team).or_default() += 1;
+        self.pending.insert(team);
     }
 
     pub fn set_tile(&mut self, position: Vec2, tile: Tile) {
@@ -138,9 +169,14 @@ impl Game {
 
     /// Call after editing `map` directly
     pub fn rebuild_flow_fields(&mut self) {
-        for (team, destination) in self.tasks() {
-            self.build_flow(team, destination);
+        for (team, _) in self.tasks() {
+            self.pending.insert(team);
         }
+    }
+
+    /// Batches applied so far, and how many of them the main thread had to wait for
+    pub fn flow_batch_stats(&self) -> (usize, usize) {
+        (self.batches, self.waits)
     }
 
     fn tasks(&mut self) -> Vec<(hecs::Entity, Vec2)> {
@@ -152,17 +188,85 @@ impl Game {
 
     /// Refreshes one team's field at a time, to spread the cost over ticks
     fn repath(&mut self) {
-        self.tick += 1;
         let tasks = self.tasks();
 
         if tasks.is_empty() || self.tick % (REPATH_TICKS / tasks.len()).max(1) != 0 { return; }
 
-        let (team, destination) = tasks[self.repath_cursor % tasks.len()];
+        let (team, _) = tasks[self.repath_cursor % tasks.len()];
         self.repath_cursor += 1;
-        self.measure("flow_fields", |g| g.build_flow(team, destination));
+        self.pending.insert(team);
     }
 
-    fn build_flow(&mut self, team: hecs::Entity, destination: Vec2) {
+    /// Applies the batch that is due, then submits the pending teams if none is in flight
+    fn update_flow_fields(&mut self) {
+        let due = self.batch.as_ref().is_some_and(|b| b.apply_tick == self.tick);
+        let submit = !self.pending.is_empty() && (due || self.batch.is_none());
+
+        if !due && !submit { return; }
+
+        self.measure("flow_fields", |g| {
+            if due { g.apply_batch(); }
+            if submit { g.submit_batch(); }
+        });
+    }
+
+    fn apply_batch(&mut self) {
+        let Some(batch) = self.batch.take() else { return };
+
+        let fields = batch.fields.try_recv().unwrap_or_else(|_| {
+            self.waits += 1;
+            batch.fields.recv().expect("flow field job died")
+        });
+        self.batches += 1;
+
+        for (team, generation, flow) in fields {
+            if self.generation(team) == generation {
+                self.flows.insert(team, flow);
+            }
+        }
+    }
+
+    fn submit_batch(&mut self) {
+        use rayon::prelude::*;
+
+        let map = Arc::new(self.map.clone());
+        let mut jobs = Vec::new();
+
+        for team in std::mem::take(&mut self.pending) {
+            let Ok(destination) = self.entities.get::<&TeamTask>(team).map(|t| t.destination) else {
+                continue;
+            };
+
+            jobs.push(FlowJob {
+                team,
+                generation: self.generation(team),
+                map:        map.clone(),
+                destination,
+                load:       self.crowd_load(team, destination),
+            });
+        }
+
+        if jobs.is_empty() { return; }
+
+        let (sender, fields) = mpsc::channel();
+        rayon::spawn(move || {
+            let built = jobs.into_par_iter()
+                .map(|job| (job.team, job.generation, FlowField::new(&job.map, job.destination, &job.load)))
+                .collect();
+
+            // fails only if the game is already gone
+            let _ = sender.send(built);
+        });
+
+        self.batch = Some(FlowBatch { apply_tick: self.tick + APPLY_DELAY, fields });
+    }
+
+    fn generation(&self, team: hecs::Entity) -> u32 {
+        self.generations.get(&team).copied().unwrap_or(0)
+    }
+
+    /// Weight of the units on each tile, as seen by `team` heading to `destination`
+    fn crowd_load(&mut self, team: hecs::Entity, destination: Vec2) -> Vec<u32> {
         let mut load = vec![0; self.map.tiles.get_tile_count()];
 
         for (pos, vel, member) in self.entities.query_mut::<(&Position, &Velocity, &TeamMember)>() {
@@ -175,11 +279,13 @@ impl Game {
             }
         }
 
-        self.flows.insert(team, FlowField::new(&self.map, destination, &load));
+        load
     }
 
     pub fn unset_task(&mut self, team: hecs::Entity) {
         let _ = self.entities.remove_one::<TeamTask>(team);
+        *self.generations.entry(team).or_default() += 1;
+        self.pending.remove(&team);
         self.flows.remove(&team);
     }
 
@@ -497,5 +603,137 @@ impl<'a> From<BodyQuery<'a>> for Body {
             mass:     q.mass.0,
             entity:   q.entity,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use macroquad::math::vec2;
+
+    const DT: Duration = Duration::from_millis(50);
+
+    fn one_unit(map_size: Vec2, start: Vec2) -> (Game, hecs::Entity, hecs::Entity) {
+        let mut game = Game::new(map_size);
+        let team = game.spawn_team(color::RED);
+        let unit = game.spawn_unit(start, TeamMember(team));
+        (game, team, unit)
+    }
+
+    fn step(game: &mut Game, unit: hecs::Entity) -> Vec2 {
+        game.update(DT);
+        game.entities.get::<&Position>(unit).unwrap().0
+    }
+
+    #[test]
+    fn field_is_held_until_its_tick() {
+        let start = vec2(160.0, 160.0);
+        let (mut game, team, unit) = one_unit(vec2(320.0, 320.0), start);
+        game.set_task(vec2(300.0, 160.0), team);
+
+        game.update(DT);
+        // give the job time to finish early
+        std::thread::sleep(Duration::from_millis(100));
+        for _ in 1..APPLY_DELAY {
+            assert_eq!(step(&mut game, unit), start);
+        }
+        assert!(step(&mut game, unit).x > start.x);
+        assert_eq!(game.flow_batch_stats(), (1, 0));
+    }
+
+    #[test]
+    fn late_field_is_waited_for() {
+        let start = vec2(160.0, 160.0);
+        let (mut game, team, unit) = one_unit(vec2(320.0, 320.0), start);
+        game.set_task(vec2(300.0, 160.0), team);
+        game.update(DT);
+
+        // hand the real result over long after its tick is reached
+        let real = game.batch.take().unwrap();
+        let (sender, fields) = mpsc::channel();
+        std::thread::spawn(move || {
+            let built = real.fields.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            sender.send(built).unwrap();
+        });
+        game.batch = Some(FlowBatch { apply_tick: real.apply_tick, fields });
+
+        for _ in 1..APPLY_DELAY {
+            assert_eq!(step(&mut game, unit), start);
+        }
+        assert!(step(&mut game, unit).x > start.x);
+        assert_eq!(game.flow_batch_stats(), (1, 1));
+    }
+
+    #[test]
+    fn cancelled_order_never_applies() {
+        let start = vec2(160.0, 160.0);
+        let (mut game, team, unit) = one_unit(vec2(320.0, 320.0), start);
+        game.set_task(vec2(300.0, 160.0), team);
+        game.update(DT);
+        game.unset_task(team);
+
+        for _ in 0..APPLY_DELAY * 4 {
+            assert_eq!(step(&mut game, unit), start);
+        }
+    }
+
+    #[test]
+    fn replaced_order_never_applies() {
+        let start = vec2(160.0, 160.0);
+        for cancel_first in [false, true] {
+            let (mut game, team, unit) = one_unit(vec2(320.0, 320.0), start);
+            game.set_task(vec2(300.0, 160.0), team);
+            game.update(DT);
+            if cancel_first { game.unset_task(team); }
+            game.set_task(vec2(20.0, 160.0), team);
+
+            // the second batch leaves when the stale one is due
+            for _ in 1..2 * APPLY_DELAY {
+                assert_eq!(step(&mut game, unit), start);
+            }
+            assert!(step(&mut game, unit).x < start.x);
+        }
+    }
+
+    /// Orders, cancellations and wall edits while batches are in flight
+    fn scripted_run() -> Vec<[u32; 4]> {
+        let mut game = Game::new(vec2(640.0, 360.0));
+        game.map.fill_rect(vec2(312.0, 80.0), vec2(328.0, 280.0), Tile::Wall);
+
+        let corners = [vec2(80.0, 80.0), vec2(560.0, 280.0), vec2(80.0, 280.0), vec2(560.0, 80.0)];
+        let teams = corners.map(|corner| {
+            let team = game.spawn_team(color::RED);
+            for i in 0..100 {
+                let offset = vec2((i % 10) as f32, (i / 10) as f32) * 4.0;
+                game.spawn_unit(corner + offset, TeamMember(team));
+            }
+            team
+        });
+        for i in 0..4 {
+            game.set_task(corners[i ^ 1], teams[i]);
+        }
+
+        for tick in 0..300 {
+            if tick % 7 == 0 {
+                let x = 100.0 + (tick / 7 % 40) as f32 * 8.0;
+                game.set_tile(vec2(x, 180.0), Tile::Wall);
+            }
+            if tick == 41 { game.set_task(corners[2], teams[0]); }
+            if tick == 42 { game.unset_task(teams[1]); }
+            if tick == 90 { game.set_task(corners[0], teams[1]); }
+            game.update(DT);
+        }
+
+        game.entities.query_mut::<(&Position, &Velocity)>()
+            .into_iter()
+            .map(|(p, v)| [p.0.x, p.0.y, v.0.x, v.0.y].map(f32::to_bits))
+            .collect()
+    }
+
+    #[test]
+    fn identical_runs_are_bit_identical() {
+        assert_eq!(scripted_run(), scripted_run());
     }
 }
