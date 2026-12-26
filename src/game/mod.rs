@@ -1,18 +1,22 @@
+use crate::{s, sim_math::*};
 mod command;
 mod determinism;
 mod flow;
 mod orders;
 mod physics;
 mod render;
-mod units;
+pub use render::Renderer;
 #[cfg(test)]
 mod tests;
+mod units;
 
-use std::{cell::OnceCell, collections::{BTreeMap, HashMap, VecDeque}, time::Duration};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use macroquad::{color, math::Vec2, texture::Texture2D};
-
-use crate::{map::{FlowField, Map, Tile}, spatial_index::SpacialIndex, update_manager::Profiler};
+use crate::{
+    map::{FlowField, Map, Tile},
+    profiler::Profiler,
+    spatial_index::SpacialIndex,
+};
 
 use flow::FlowBatch;
 use orders::Order;
@@ -23,33 +27,38 @@ pub use command::{Command, CommandTickError};
 pub use flow::APPLY_DELAY;
 pub use orders::OrderId;
 pub use physics::{Body, BodyQuery};
-pub use units::{Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Tasks, TeamColor, TeamMember, Thrust, Unit, Velocity};
+pub use units::{
+    Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Tasks, Team, TeamMember,
+    Thrust, Unit, Velocity,
+};
 
 pub struct Game {
-    pub entities:   hecs::World,
-    map_border:     Vec2,
-    pub map:        Map,
-    orders:         BTreeMap<OrderId, Order>,
-    next_order:     OrderId,
-    flows:          HashMap<OrderId, FlowField>,
-    map_dirty:      bool,
-    tick:           usize,
-    commands:       BTreeMap<usize, Vec<Command>>,
-    repath_cursor:  usize,
+    pub entities: hecs::World,
+    map_border: SimVec2,
+    pub map: Map,
+    orders: BTreeMap<OrderId, Order>,
+    next_order: OrderId,
+    flows: HashMap<OrderId, FlowField>,
+    map_dirty: bool,
+    tick: usize,
+    commands: BTreeMap<usize, Vec<Command>>,
+    repath_cursor: usize,
     /// Orders waiting for a new flow field
-    pending:        VecDeque<OrderId>,
-    batch:          Option<FlowBatch>,
-    batches:        usize,
-    waits:          usize,
-    spacial_grid:   SpacialIndex<Body>,
-    pairs:          Vec<(u32, u32)>,
-    profilers:      HashMap<&'static str, Profiler>,
-    /// Made on first render, since headless runs have no graphics context
-    circle:         OnceCell<Texture2D>,
+    pending: VecDeque<OrderId>,
+    batch: Option<FlowBatch>,
+    batches: usize,
+    waits: usize,
+    spacial_grid: SpacialIndex<Body>,
+    pairs: Vec<(u32, u32)>,
+    profilers: HashMap<&'static str, Profiler>,
 }
 
 impl Game {
-    pub fn new(map_border: Vec2) -> Self {
+    pub fn new(map_border: SimVec2) -> Self {
+        assert!(
+            map_border.in_world_range() && map_border.x >= s!(8) && map_border.y >= s!(8),
+            "invalid world dimensions"
+        );
         let mut p = HashMap::new();
 
         p.insert("rebuild_spacial_grid", Profiler::new());
@@ -59,28 +68,27 @@ impl Game {
 
         Self {
             map_border,
-            map:            Map::new(map_border),
-            orders:         BTreeMap::new(),
-            next_order:     0,
-            flows:          HashMap::new(),
-            map_dirty:      false,
-            tick:           0,
-            commands:       BTreeMap::new(),
-            repath_cursor:  0,
-            pending:        VecDeque::new(),
-            batch:          None,
-            batches:        0,
-            waits:          0,
-            entities:       hecs::World::new(),
-            pairs:          Vec::new(),
-            spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
-            profilers:      p,
-            circle:         OnceCell::new(),
+            map: Map::new(map_border),
+            orders: BTreeMap::new(),
+            next_order: 0,
+            flows: HashMap::new(),
+            map_dirty: false,
+            tick: 0,
+            commands: BTreeMap::new(),
+            repath_cursor: 0,
+            pending: VecDeque::new(),
+            batch: None,
+            batches: 0,
+            waits: 0,
+            entities: hecs::World::new(),
+            pairs: Vec::new(),
+            spacial_grid: SpacialIndex::new(map_border, GRID_CELL_SIZE),
+            profilers: p,
         }
     }
 
-    pub fn update(&mut self, delta_time: Duration) {
-        let dt = delta_time.as_secs_f32();
+    pub fn update(&mut self) {
+        let dt = TICK_DT;
 
         self.tick += 1;
         self.apply_commands();
@@ -106,15 +114,23 @@ impl Game {
         self.clamp_to_map();
     }
 
-    pub fn spawn_team(&mut self, color: color::Color) -> hecs::Entity {
-        self.entities.spawn((TeamColor(color),))
+    pub fn spawn_team(&mut self) -> hecs::Entity {
+        self.entities.spawn((Team,))
     }
 
-    pub fn spawn_unit(&mut self, pos: Vec2, team: TeamMember) -> hecs::Entity {
+    pub fn spawn_unit(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
+        assert!(
+            pos.in_world_range()
+                && pos.x >= s!(0)
+                && pos.y >= s!(0)
+                && pos.x <= self.map_border.x
+                && pos.y <= self.map_border.y,
+            "spawn outside map"
+        );
         self.entities.spawn(test_unit_builder(pos, team).build())
     }
 
-    pub fn set_tile(&mut self, position: Vec2, tile: Tile) {
+    pub fn set_tile(&mut self, position: SimVec2, tile: Tile) {
         self.map_dirty |= self.map.set(position, tile);
     }
 

@@ -1,10 +1,16 @@
-use std::{hash::{Hash, Hasher}, sync::{Arc, mpsc}, time::Duration};
-
-use macroquad::math::Vec2;
+use crate::{s, sim_math::*};
+use std::{
+    hash::{Hash, Hasher},
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 use crate::map::{FlowField, Map};
 
-use super::{Game, OrderId, Position, Tasks, Velocity, determinism::{StateHasher, hash_vec2}};
+use super::{
+    Game, OrderId, Position, Tasks, Velocity,
+    determinism::{StateHasher, hash_vec2},
+};
 
 /// Every flow field is refreshed once in this many ticks
 const REPATH_TICKS: usize = 12;
@@ -14,22 +20,22 @@ pub const APPLY_DELAY: usize = 3;
 pub(super) const MAX_BATCH: usize = 8;
 
 /// A team settling around its goal does not count as a crowd for itself
-const GOAL_CALM_RADIUS: f32 = 160.0;
-const STUCK_SPEED: f32 = 5.0;
+const GOAL_CALM_RADIUS: SimScalar = s!(160.0);
+const STUCK_SPEED: SimScalar = s!(5.0);
 const STUCK_LOAD: u32 = 3;
 
 /// Owns everything it reads, so it can run while the game moves on
 struct FlowJob {
-    order:       OrderId,
-    map:         Arc<Map>,
-    destination: Vec2,
-    load:        Vec<u32>,
+    order: OrderId,
+    map: Arc<Map>,
+    destination: SimVec2,
+    load: Vec<u32>,
 }
 
 pub(super) struct FlowBatch {
     pub(super) apply_tick: usize,
     pub(super) input_hash: u64,
-    pub(super) fields:     mpsc::Receiver<Vec<(OrderId, FlowField)>>,
+    pub(super) fields: mpsc::Receiver<Vec<(OrderId, FlowField)>>,
 }
 
 impl Game {
@@ -54,7 +60,9 @@ impl Game {
 
     /// Refreshes one order's field at a time, to spread the cost over ticks
     pub(super) fn repath(&mut self, active: &[OrderId]) {
-        if active.is_empty() || self.tick % (REPATH_TICKS / active.len()).max(1) != 0 { return; }
+        if active.is_empty() || self.tick % (REPATH_TICKS / active.len()).max(1) != 0 {
+            return;
+        }
 
         let id = active[self.repath_cursor % active.len()];
         self.repath_cursor += 1;
@@ -63,19 +71,30 @@ impl Game {
 
     /// Applies the batch that is due, then submits pending orders if none is in flight
     pub(super) fn update_flow_fields(&mut self) {
-        let due = self.batch.as_ref().is_some_and(|b| b.apply_tick == self.tick);
+        let due = self
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.apply_tick == self.tick);
         let submit = !self.pending.is_empty() && (due || self.batch.is_none());
 
-        if !due && !submit { return; }
+        if !due && !submit {
+            return;
+        }
 
         self.measure("flow_fields", |g| {
-            if due { g.apply_batch(); }
-            if submit { g.submit_batch(); }
+            if due {
+                g.apply_batch();
+            }
+            if submit {
+                g.submit_batch();
+            }
         });
     }
 
     fn apply_batch(&mut self) {
-        let Some(batch) = self.batch.take() else { return };
+        let Some(batch) = self.batch.take() else {
+            return;
+        };
 
         let fields = batch.fields.try_recv().unwrap_or_else(|_| {
             self.waits += 1;
@@ -108,20 +127,23 @@ impl Game {
         use rayon::prelude::*;
 
         // units waiting for a first field go ahead of refreshes
-        self.pending.make_contiguous().sort_by_key(|id| self.flows.contains_key(id));
+        self.pending
+            .make_contiguous()
+            .sort_by_key(|id| self.flows.contains_key(id));
         let count = self.pending.len().min(MAX_BATCH);
         let ids: Vec<_> = self.pending.drain(..count).collect();
 
         let map = Arc::new(self.map.clone());
-        let jobs: Vec<_> = ids.into_iter()
+        let jobs: Vec<_> = ids
+            .into_iter()
             .map(|id| {
                 let destination = self.orders[&id].destination;
 
                 FlowJob {
                     order: id,
-                    map:   map.clone(),
+                    map: map.clone(),
                     destination,
-                    load:  self.crowd_load(id, destination),
+                    load: self.crowd_load(id, destination),
                 }
             })
             .collect();
@@ -133,34 +155,55 @@ impl Game {
         for job in &jobs {
             job.order.hash(&mut hash);
             hash_vec2(job.destination, &mut hash);
-            job.load.hash(&mut hash);
+            (job.load.len() as u64).hash(&mut hash);
+            for v in &job.load {
+                v.hash(&mut hash);
+            }
         }
         let input_hash = hash.finish();
 
         let (sender, fields) = mpsc::channel();
         rayon::spawn(move || {
-            let built = jobs.into_par_iter()
-                .map(|job| (job.order, FlowField::new(&job.map, job.destination, &job.load)))
+            let built = jobs
+                .into_par_iter()
+                .map(|job| {
+                    (
+                        job.order,
+                        FlowField::new(&job.map, job.destination, &job.load),
+                    )
+                })
                 .collect();
 
             // fails only if the game is already gone
             let _ = sender.send(built);
         });
 
-        self.batch = Some(FlowBatch { apply_tick: self.tick + APPLY_DELAY, input_hash, fields });
+        self.batch = Some(FlowBatch {
+            apply_tick: self.tick + APPLY_DELAY,
+            input_hash,
+            fields,
+        });
     }
 
     /// Weight of the units on each tile, as seen by those carrying out `order`
-    fn crowd_load(&mut self, order: OrderId, destination: Vec2) -> Vec<u32> {
-        let mut load = vec![0; self.map.tiles.get_tile_count()];
+    fn crowd_load(&mut self, order: OrderId, destination: SimVec2) -> Vec<u32> {
+        let mut load = vec![0u32; self.map.tiles.get_tile_count()];
 
         for (pos, vel, tasks) in self.entities.query_mut::<(&Position, &Velocity, &Tasks)>() {
-            if tasks.queue.contains(&order) && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS {
+            if tasks.queue.contains(&order)
+                && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS
+            {
                 continue;
             }
 
             if let Some(i) = self.map.tiles.position_to_index(pos.0) {
-                load[i] += if vel.0.length_squared() < STUCK_SPEED * STUCK_SPEED { STUCK_LOAD } else { 1 };
+                load[i] = load[i]
+                    .checked_add(if vel.0.length_squared() < STUCK_SPEED * STUCK_SPEED {
+                        STUCK_LOAD
+                    } else {
+                        1
+                    })
+                    .expect("crowd load overflow");
             }
         }
 

@@ -1,7 +1,11 @@
-pub mod game;
-pub mod update_manager;
-pub mod grid;
-pub mod spatial_index;
 pub mod camera;
+pub mod game;
+pub mod grid;
 pub mod map;
 pub mod selection;
+pub mod spatial_index;
+pub mod update_manager;
+
+pub mod presentation;
+pub mod profiler;
+pub mod sim_math;

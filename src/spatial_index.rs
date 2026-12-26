@@ -1,51 +1,55 @@
-use macroquad::math::{IVec2, Vec2};
+use crate::{s, sim_math::*};
 
 pub trait SpacialyIndexable: Copy {
-    fn position(&self) -> Vec2;
+    fn position(&self) -> SimVec2;
     const DUMMY: Self;
 }
 
 pub struct SpacialIndex<T: SpacialyIndexable> {
-    dimensions: IVec2,
-    cell_size:  f32,
+    dimensions: TileVec2,
+    cell_size: SimScalar,
 
-    start:      Vec<usize>,
-    cursor:     Vec<usize>,
-    cell_of:    Vec<usize>,
-    staging:    Vec<T>,
+    start: Vec<usize>,
+    cursor: Vec<usize>,
+    cell_of: Vec<usize>,
+    staging: Vec<T>,
 
-    values:     Vec<T>,
-    home:       Vec<Vec2>,
+    values: Vec<T>,
+    home: Vec<SimVec2>,
 }
 
 impl<T: SpacialyIndexable> SpacialIndex<T> {
-    pub fn new(size: Vec2, cell_size: f32) -> Self {
-        let dimensions = (size / cell_size).ceil().as_ivec2();
-        let cells = (dimensions.x * dimensions.y) as usize;
+    pub fn new(size: SimVec2, cell_size: SimScalar) -> Self {
+        let dimensions = grid_dimensions(size, cell_size);
+        assert!(dimensions.x > 0 && dimensions.y > 0 && cell_size > s!(0));
+        let cells = dimensions
+            .x
+            .checked_mul(dimensions.y)
+            .expect("spatial grid overflow") as usize;
 
         Self {
             dimensions,
             cell_size,
-            start:   vec![0; cells + 1],
-            cursor:  vec![0; cells],
+            start: vec![0; cells + 1],
+            cursor: vec![0; cells],
             cell_of: vec![],
             staging: vec![],
-            values:  vec![],
-            home:    vec![],
+            values: vec![],
+            home: vec![],
         }
     }
 
     #[inline]
     #[must_use]
-    pub fn position_to_cell(&self, position: Vec2) -> IVec2 {
+    pub fn position_to_cell(&self, position: SimVec2) -> TileVec2 {
         (position / self.cell_size)
             .as_ivec2()
-            .clamp(IVec2::ZERO, self.dimensions - IVec2::ONE)
+            .clamp(TileVec2::ZERO, self.dimensions - TileVec2::ONE)
     }
 
     #[inline]
     #[must_use]
-    pub fn position_to_index(&self, position: Vec2) -> usize {
+    pub fn position_to_index(&self, position: SimVec2) -> usize {
         let cell = self.position_to_cell(position);
         (cell.y * self.dimensions.x + cell.x) as usize
     }
@@ -79,7 +83,7 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
         self.values.clear();
         self.values.resize(self.staging.len(), T::DUMMY);
         self.home.clear();
-        self.home.resize(self.staging.len(), Vec2::ZERO);
+        self.home.resize(self.staging.len(), SimVec2::ZERO);
 
         for (item, &c) in self.staging.iter().zip(&self.cell_of) {
             let slot = &mut self.cursor[c];
@@ -90,10 +94,10 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
     }
 
     #[inline]
-    pub fn for_each_near(&self, p: Vec2, r: f32, mut f: impl FnMut(&T)) {
-        let (x0, y0) = self.position_to_cell(p - Vec2::splat(r)).into();
-        let (x1, y1) = self.position_to_cell(p + Vec2::splat(r)).into();
-        let r2 = r * r;
+    pub fn for_each_near(&self, p: SimVec2, r: SimScalar, mut f: impl FnMut(&T)) {
+        let (x0, y0) = self.position_to_cell(p - SimVec2::splat(r)).into();
+        let (x1, y1) = self.position_to_cell(p + SimVec2::splat(r)).into();
+        let r2 = r.strict_mul(r);
         for y in y0..=y1 {
             let a = self.start[(y * self.dimensions.x + x0) as usize];
             let b = self.start[(y * self.dimensions.x + x1 + 1) as usize];
@@ -113,7 +117,7 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
         &mut self.values
     }
 
-    pub fn values_with_home_mut(&mut self) -> impl Iterator<Item = (&mut T, Vec2)> + '_ {
+    pub fn values_with_home_mut(&mut self) -> impl Iterator<Item = (&mut T, SimVec2)> + '_ {
         self.values.iter_mut().zip(self.home.iter().copied())
     }
 
@@ -125,22 +129,62 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
             for cx in 0..cols {
                 let a = cy * cols + cx;
                 let (a0, a1) = (self.start[a], self.start[a + 1]);
-                if a0 == a1 { continue; }
+                if a0 == a1 {
+                    continue;
+                }
 
                 for i in a0..a1 {
-                    for j in i + 1..a1 { f(i, j); }
+                    for j in i + 1..a1 {
+                        f(i, j);
+                    }
                 }
 
                 for (dx, dy) in [(1isize, 0isize), (-1, 1), (0, 1), (1, 1)] {
                     let (nx, ny) = (cx as isize + dx, cy as isize + dy);
-                    if nx < 0 || nx >= cols as isize || ny >= rows as isize { continue; }
+                    if nx < 0 || nx >= cols as isize || ny >= rows as isize {
+                        continue;
+                    }
 
                     let b = ny as usize * cols + nx as usize;
                     for i in a0..a1 {
-                        for j in self.start[b]..self.start[b + 1] { f(i, j); }
+                        for j in self.start[b]..self.start[b + 1] {
+                            f(i, j);
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Copy, Clone)]
+    struct Item(SimVec2, u32);
+    impl SpacialyIndexable for Item {
+        fn position(&self) -> SimVec2 {
+            self.0
+        }
+        const DUMMY: Self = Self(SimVec2::ZERO, 0);
+    }
+    #[test]
+    fn stable_neighbors_and_pairs() {
+        let mut index = SpacialIndex::new(SimVec2::from_ints(32, 32), s!(8));
+        index.rebuild([
+            Item(SimVec2::from_ints(7, 8), 1),
+            Item(SimVec2::from_ints(8, 8), 2),
+            Item(SimVec2::from_ints(24, 24), 3),
+        ]);
+        let mut near = Vec::new();
+        index.for_each_near(SimVec2::from_ints(8, 8), s!(2), |item| near.push(item.1));
+        assert_eq!(near, vec![1, 2]);
+        let mut pairs = Vec::new();
+        index.for_each_pair(|a, b| pairs.push((index.values()[a].1, index.values()[b].1)));
+        assert_eq!(pairs, vec![(1, 2)]);
+        assert_eq!(
+            index.position_to_cell(SimVec2::from_ints(-4, -10)),
+            TileVec2::ZERO
+        );
     }
 }

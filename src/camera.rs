@@ -8,7 +8,8 @@ pub struct Camera {
 impl Camera {
     pub fn new(position: Vec2) -> Self {
         Self {
-            position, zoom: 1.0
+            position,
+            zoom: 1.0,
         }
     }
 

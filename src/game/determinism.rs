@@ -1,6 +1,10 @@
+use crate::sim_math::SimVec2;
 use std::hash::{Hash, Hasher};
 
-use super::{Collider, Game, Mass, Position, PreviousPosition, Resistance, Tasks, TeamMember, Thrust, Unit, Velocity};
+use super::{
+    Collider, Game, Mass, Position, PreviousPosition, Resistance, Tasks, TeamMember, Thrust, Unit,
+    Velocity,
+};
 use crate::map::Tile;
 
 /// FNV-1a diagnostic hash. This is not a cryptographic integrity check.
@@ -8,20 +12,60 @@ use crate::map::Tile;
 pub(super) struct StateHasher(u64);
 
 impl Default for StateHasher {
-    fn default() -> Self { Self(0xcbf29ce484222325) }
+    fn default() -> Self {
+        Self(0xcbf29ce484222325)
+    }
 }
 
 impl Hasher for StateHasher {
-    fn finish(&self) -> u64 { self.0 }
+    fn finish(&self) -> u64 {
+        self.0
+    }
     fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.0 ^= u64::from(*byte);
             self.0 = self.0.wrapping_mul(0x100000001b3);
         }
     }
+    fn write_u8(&mut self, value: u8) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_i8(&mut self, value: i8) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_u16(&mut self, value: u16) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_i16(&mut self, value: i16) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_u32(&mut self, value: u32) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_i32(&mut self, value: i32) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_i64(&mut self, value: i64) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_u128(&mut self, value: u128) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_i128(&mut self, value: i128) {
+        self.write(&value.to_le_bytes());
+    }
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+    fn write_isize(&mut self, value: isize) {
+        self.write_i64(value as i64);
+    }
 }
 
-pub(super) fn hash_vec2(value: macroquad::math::Vec2, hash: &mut impl Hasher) {
+pub(super) fn hash_vec2(value: SimVec2, hash: &mut impl Hasher) {
     value.x.to_bits().hash(hash);
     value.y.to_bits().hash(hash);
 }
@@ -29,7 +73,7 @@ pub(super) fn hash_vec2(value: macroquad::math::Vec2, hash: &mut impl Hasher) {
 impl Game {
     /// Hash the logical state at the end of the current tick.
     /// Excludes rendering, profiling, and asynchronous worker readiness.
-    /// Floating-point equality is scoped to the same executable and platform.
+    /// Encodes primitive integers in little-endian, with usize always u64.
     pub fn state_hash(&self) -> u64 {
         let mut hash = StateHasher::default();
         self.tick.hash(&mut hash);
@@ -37,19 +81,50 @@ impl Game {
         self.map.hash_state(&mut hash);
         self.map_dirty.hash(&mut hash);
 
-        let mut entities: Vec<_> = self.entities.query::<(hecs::Entity, &Unit)>()
-            .iter().map(|(entity, _)| entity).collect();
+        let mut teams: Vec<_> = self
+            .entities
+            .query::<(hecs::Entity, &super::Team)>()
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
+        teams.sort_unstable();
+        (teams.len() as u64).hash(&mut hash);
+        for id in teams {
+            id.to_bits().get().hash(&mut hash);
+        }
+
+        let mut entities: Vec<_> = self
+            .entities
+            .query::<(hecs::Entity, &Unit)>()
+            .iter()
+            .map(|(entity, _)| entity)
+            .collect();
         entities.sort_unstable();
         (entities.len() as u64).hash(&mut hash);
         for entity in entities {
-            entity.hash(&mut hash);
-            let p = self.entities.get::<&Position>(entity).expect("unit position");
-            let previous = self.entities.get::<&PreviousPosition>(entity).expect("unit previous position");
-            let velocity = self.entities.get::<&Velocity>(entity).expect("unit velocity");
+            entity.to_bits().get().hash(&mut hash);
+            let p = self
+                .entities
+                .get::<&Position>(entity)
+                .expect("unit position");
+            let previous = self
+                .entities
+                .get::<&PreviousPosition>(entity)
+                .expect("unit previous position");
+            let velocity = self
+                .entities
+                .get::<&Velocity>(entity)
+                .expect("unit velocity");
             let mass = self.entities.get::<&Mass>(entity).expect("unit mass");
-            let collider = self.entities.get::<&Collider>(entity).expect("unit collider");
+            let collider = self
+                .entities
+                .get::<&Collider>(entity)
+                .expect("unit collider");
             let thrust = self.entities.get::<&Thrust>(entity).expect("unit thrust");
-            let resistance = self.entities.get::<&Resistance>(entity).expect("unit resistance");
+            let resistance = self
+                .entities
+                .get::<&Resistance>(entity)
+                .expect("unit resistance");
             let tasks = self.entities.get::<&Tasks>(entity).expect("unit tasks");
             hash_vec2(p.0, &mut hash);
             hash_vec2(previous.0, &mut hash);
@@ -58,11 +133,22 @@ impl Game {
             collider.radius.to_bits().hash(&mut hash);
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
-            tasks.following.hash(&mut hash);
+            match tasks.following {
+                Some(id) => {
+                    1u8.hash(&mut hash);
+                    id.hash(&mut hash);
+                }
+                None => 0u8.hash(&mut hash),
+            }
             (tasks.queue.len() as u64).hash(&mut hash);
-            for id in &tasks.queue { id.hash(&mut hash); }
+            for id in &tasks.queue {
+                id.hash(&mut hash);
+            }
             match self.entities.get::<&TeamMember>(entity) {
-                Ok(team) => { 1u8.hash(&mut hash); team.0.hash(&mut hash); }
+                Ok(team) => {
+                    1u8.hash(&mut hash);
+                    team.0.to_bits().get().hash(&mut hash);
+                }
                 Err(_) => 0u8.hash(&mut hash),
             }
         }
@@ -77,7 +163,9 @@ impl Game {
         }
         self.repath_cursor.hash(&mut hash);
         (self.pending.len() as u64).hash(&mut hash);
-        for id in &self.pending { id.hash(&mut hash); }
+        for id in &self.pending {
+            id.hash(&mut hash);
+        }
 
         let mut flow_ids: Vec<_> = self.flows.keys().copied().collect();
         flow_ids.sort_unstable();
@@ -90,13 +178,17 @@ impl Game {
             1u8.hash(&mut hash);
             batch.apply_tick.hash(&mut hash);
             batch.input_hash.hash(&mut hash);
-        } else { 0u8.hash(&mut hash); }
+        } else {
+            0u8.hash(&mut hash);
+        }
 
         (self.commands.len() as u64).hash(&mut hash);
         for (&tick, commands) in &self.commands {
             tick.hash(&mut hash);
             (commands.len() as u64).hash(&mut hash);
-            for command in commands { command.hash_state(&mut hash); }
+            for command in commands {
+                command.hash_state(&mut hash);
+            }
         }
         hash.finish()
     }
@@ -105,17 +197,42 @@ impl Game {
 impl super::Command {
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
         match self {
-            Self::Order { units, destination, append } => {
-                0u8.hash(hash); units.hash(hash); hash_vec2(*destination, hash); append.hash(hash);
+            Self::Order {
+                units,
+                destination,
+                append,
+            } => {
+                0u8.hash(hash);
+                (units.len() as u64).hash(hash);
+                for unit in units {
+                    unit.to_bits().get().hash(hash);
+                }
+                hash_vec2(*destination, hash);
+                append.hash(hash);
             }
-            Self::ClearOrders { units } => { 1u8.hash(hash); units.hash(hash); }
+            Self::ClearOrders { units } => {
+                1u8.hash(hash);
+                (units.len() as u64).hash(hash);
+                for unit in units {
+                    unit.to_bits().get().hash(hash);
+                }
+            }
             Self::SetTeamTask { team, destination } => {
-                2u8.hash(hash); team.hash(hash); hash_vec2(*destination, hash);
+                2u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                hash_vec2(*destination, hash);
             }
-            Self::ClearTeamTask { team } => { 3u8.hash(hash); team.hash(hash); }
+            Self::ClearTeamTask { team } => {
+                3u8.hash(hash);
+                team.to_bits().get().hash(hash);
+            }
             Self::SetTile { position, tile } => {
-                4u8.hash(hash); hash_vec2(*position, hash);
-                match tile { Tile::Open => 0u8.hash(hash), Tile::Wall => 1u8.hash(hash) }
+                4u8.hash(hash);
+                hash_vec2(*position, hash);
+                match tile {
+                    Tile::Open => 0u8.hash(hash),
+                    Tile::Wall => 1u8.hash(hash),
+                }
             }
         }
     }

@@ -1,58 +1,91 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use macroquad::{color, math::Vec2, shapes, texture::{self, DrawTextureParams, Image, Texture2D}};
+use macroquad::{
+    color,
+    math::Vec2,
+    shapes,
+    texture::{self, DrawTextureParams, Image, Texture2D},
+};
 
-use crate::{camera::Camera, map::{TILE_SIZE, Tile}};
+use crate::{
+    camera::Camera,
+    map::{TILE_SIZE, Tile},
+    presentation::to_screen,
+};
 
-use super::{Collider, Game, Position, PreviousPosition, TeamColor, TeamMember};
+use super::{Collider, Game, Position, PreviousPosition, TeamMember};
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
 const SELECTION_COLOR: color::Color = color::GREEN;
 
-impl Game {
-    pub fn render(&self, alpha: f32, camera: &Camera, selected: &BTreeSet<hecs::Entity>) {
-        for (i, &tile) in (&self.map.tiles).into_iter().enumerate() {
+#[derive(Default)]
+pub struct Renderer {
+    circle: Option<Texture2D>,
+    colors: BTreeMap<hecs::Entity, color::Color>,
+}
+impl Renderer {
+    pub fn set_team_color(&mut self, team: hecs::Entity, color: color::Color) {
+        self.colors.insert(team, color);
+    }
+    pub fn render(
+        &mut self,
+        game: &Game,
+        alpha: f32,
+        camera: &Camera,
+        selected: &BTreeSet<hecs::Entity>,
+    ) {
+        for (i, &tile) in (&game.map.tiles).into_iter().enumerate() {
             if tile == Tile::Wall {
-                let p = camera.to_screen_position(self.map.tiles.index_to_position(i));
-                let s = TILE_SIZE * camera.zoom;
+                let p = camera.to_screen_position(to_screen(game.map.tiles.index_to_position(i)));
+                let s = TILE_SIZE.to_num::<f32>() * camera.zoom;
                 shapes::draw_rectangle(p.x, p.y, s, s, color::GRAY);
             }
         }
 
-        let circle = self.circle.get_or_init(circle_texture);
+        let circle = self.circle.get_or_insert_with(circle_texture);
 
         // rings go under all units, so they never cover a neighbour
-        for (unit, pos, prev, col) in self.entities
+        for (unit, pos, prev, col) in game
+            .entities
             .query::<(hecs::Entity, &Position, &PreviousPosition, &Collider)>()
             .iter()
         {
-            if !selected.contains(&unit) { continue; }
+            if !selected.contains(&unit) {
+                continue;
+            }
 
-            let r = col.radius * camera.zoom;
-            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+            let r = col.radius.to_num::<f32>() * camera.zoom;
+            let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
             draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
         }
 
-        for (pos, prev, col, team) in self.entities
+        for (pos, prev, col, team) in game
+            .entities
             .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
             .iter()
         {
             let color = team
-                .and_then(|t| self.entities.get::<&TeamColor>(t.0).ok())
-                .map_or(color::WHITE, |c| c.0);
+                .and_then(|t| self.colors.get(&t.0))
+                .map_or(color::WHITE, |c| *c);
 
-            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+            let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
 
-            draw_disc(circle, p, col.radius * camera.zoom, color);
+            draw_disc(circle, p, col.radius.to_num::<f32>() * camera.zoom, color);
         }
     }
 }
 
 fn draw_disc(circle: &Texture2D, center: Vec2, radius: f32, color: color::Color) {
-    texture::draw_texture_ex(circle, center.x - radius, center.y - radius, color, DrawTextureParams {
-        dest_size: Some(Vec2::splat(2.0 * radius)),
-        ..Default::default()
-    });
+    texture::draw_texture_ex(
+        circle,
+        center.x - radius,
+        center.y - radius,
+        color,
+        DrawTextureParams {
+            dest_size: Some(Vec2::splat(2.0 * radius)),
+            ..Default::default()
+        },
+    );
 }
 
 /// White antialiased disc, tinted when drawn

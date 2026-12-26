@@ -1,6 +1,5 @@
+use crate::sim_math::SimVec2;
 use std::{error::Error, fmt};
-
-use macroquad::math::Vec2;
 
 use crate::map::Tile;
 
@@ -9,11 +8,25 @@ use super::Game;
 /// A state-changing player action scheduled for a simulation tick.
 #[derive(Debug, Clone)]
 pub enum Command {
-    Order { units: Vec<hecs::Entity>, destination: Vec2, append: bool },
-    ClearOrders { units: Vec<hecs::Entity> },
-    SetTeamTask { team: hecs::Entity, destination: Vec2 },
-    ClearTeamTask { team: hecs::Entity },
-    SetTile { position: Vec2, tile: Tile },
+    Order {
+        units: Vec<hecs::Entity>,
+        destination: SimVec2,
+        append: bool,
+    },
+    ClearOrders {
+        units: Vec<hecs::Entity>,
+    },
+    SetTeamTask {
+        team: hecs::Entity,
+        destination: SimVec2,
+    },
+    ClearTeamTask {
+        team: hecs::Entity,
+    },
+    SetTile {
+        position: SimVec2,
+        tile: Tile,
+    },
 }
 
 impl Command {
@@ -35,7 +48,11 @@ pub struct CommandTickError {
 
 impl fmt::Display for CommandTickError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "command tick {} must be later than current tick {}", self.command_tick, self.current_tick)
+        write!(
+            f,
+            "command tick {} must be later than current tick {}",
+            self.command_tick, self.current_tick
+        )
     }
 }
 
@@ -43,9 +60,16 @@ impl Error for CommandTickError {}
 
 impl Game {
     /// Queue a command for a future tick. Commands execute in insertion order.
-    pub fn queue_command(&mut self, tick: usize, mut command: Command) -> Result<(), CommandTickError> {
+    pub fn queue_command(
+        &mut self,
+        tick: usize,
+        mut command: Command,
+    ) -> Result<(), CommandTickError> {
         if tick <= self.tick {
-            return Err(CommandTickError { current_tick: self.tick, command_tick: tick });
+            return Err(CommandTickError {
+                current_tick: self.tick,
+                command_tick: tick,
+            });
         }
         command.canonicalize();
         self.commands.entry(tick).or_default().push(command);
@@ -57,13 +81,21 @@ impl Game {
         self.queue_command(self.tick + 1, command)
     }
 
-    pub fn current_tick(&self) -> usize { self.tick }
+    pub fn current_tick(&self) -> usize {
+        self.tick
+    }
 
     pub(super) fn apply_commands(&mut self) {
-        let Some(commands) = self.commands.remove(&self.tick) else { return };
+        let Some(commands) = self.commands.remove(&self.tick) else {
+            return;
+        };
         for command in commands {
             match command {
-                Command::Order { units, destination, append } => self.order(units, destination, append),
+                Command::Order {
+                    units,
+                    destination,
+                    append,
+                } => self.order(units, destination, append),
                 Command::ClearOrders { units } => self.clear_orders(units),
                 Command::SetTeamTask { team, destination } => self.set_task(destination, team),
                 Command::ClearTeamTask { team } => self.unset_task(team),
