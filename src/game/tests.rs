@@ -4,7 +4,7 @@ use macroquad::{color, math::{Vec2, vec2}};
 
 use crate::map::{TILE_SIZE, Tile};
 
-use super::{APPLY_DELAY, Game, Position, Tasks, TeamMember, Velocity, flow::{FlowBatch, MAX_BATCH}};
+use super::{APPLY_DELAY, Command, Game, Position, Tasks, TeamMember, Velocity, flow::{FlowBatch, MAX_BATCH}};
 
 const DT: Duration = Duration::from_millis(50);
 
@@ -51,7 +51,7 @@ fn late_field_is_waited_for() {
         std::thread::sleep(Duration::from_millis(300));
         sender.send(built).unwrap();
     });
-    game.batch = Some(FlowBatch { apply_tick: real.apply_tick, fields });
+    game.batch = Some(FlowBatch { apply_tick: real.apply_tick, input_hash: real.input_hash, fields });
 
     for _ in 1..APPLY_DELAY {
         assert_eq!(step(&mut game, unit), start);
@@ -193,7 +193,7 @@ fn many_orders_are_built_over_several_batches() {
 }
 
 /// Orders, cancellations and wall edits while batches are in flight
-fn scripted_run() -> Vec<[u32; 4]> {
+fn scripted_run() -> Vec<u64> {
     let mut game = Game::new(vec2(640.0, 360.0));
     game.map.fill_rect(vec2(312.0, 80.0), vec2(328.0, 280.0), Tile::Wall);
 
@@ -207,32 +207,90 @@ fn scripted_run() -> Vec<[u32; 4]> {
         team
     });
     for i in 0..4 {
-        game.set_task(corners[i ^ 1], teams[i]);
+        game.queue_next_command(Command::SetTeamTask { team: teams[i], destination: corners[i ^ 1] }).unwrap();
     }
 
+    let mut hashes = Vec::new();
     for tick in 0..300 {
         if tick % 7 == 0 {
             let x = 100.0 + (tick / 7 % 40) as f32 * 8.0;
-            game.set_tile(vec2(x, 180.0), Tile::Wall);
+            game.queue_next_command(Command::SetTile { position: vec2(x, 180.0), tile: Tile::Wall }).unwrap();
         }
-        if tick == 41 { game.set_task(corners[2], teams[0]); }
-        if tick == 42 { game.unset_task(teams[1]); }
-        if tick == 90 { game.set_task(corners[0], teams[1]); }
+        if tick == 41 {
+            game.queue_next_command(Command::SetTeamTask { team: teams[0], destination: corners[2] }).unwrap();
+        }
+        if tick == 42 {
+            game.queue_next_command(Command::ClearTeamTask { team: teams[1] }).unwrap();
+        }
+        if tick == 90 {
+            game.queue_next_command(Command::SetTeamTask { team: teams[1], destination: corners[0] }).unwrap();
+        }
         if tick == 100 {
-            let half: Vec<_> = game.team_units(teams[2]).into_iter().step_by(2).collect();
-            game.order(half.iter().copied(), corners[3], false);
-            game.order(half, corners[0], true);
+            let mut units = game.team_units(teams[2]);
+            units.sort_unstable();
+            let half: Vec<_> = units.into_iter().step_by(2).collect();
+            game.queue_next_command(Command::Order { units: half.clone(), destination: corners[3], append: false }).unwrap();
+            game.queue_next_command(Command::Order { units: half, destination: corners[0], append: true }).unwrap();
         }
         game.update(DT);
+        hashes.push(game.state_hash());
     }
-
-    game.entities.query_mut::<(&Position, &Velocity)>()
-        .into_iter()
-        .map(|(p, v)| [p.0.x, p.0.y, v.0.x, v.0.y].map(f32::to_bits))
-        .collect()
+    hashes
 }
 
 #[test]
 fn identical_runs_are_bit_identical() {
-    assert_eq!(scripted_run(), scripted_run());
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(scripted_run)
+    };
+    let single = run(1);
+    let multiple = run(4);
+    for (tick, (a, b)) in single.iter().zip(&multiple).enumerate() {
+        assert_eq!(a, b, "state hash diverged at tick {}", tick + 1);
+    }
+    assert_eq!(single, run(4));
+}
+
+#[test]
+fn commands_are_applied_only_at_their_tick_in_submission_order() {
+    let (mut game, _, unit) = one_unit(vec2(320.0, 320.0), vec2(40.0, 40.0));
+    let order = Command::Order { units: vec![unit, unit], destination: vec2(200.0, 40.0), append: false };
+    let err = game.queue_command(0, order.clone()).unwrap_err();
+    assert_eq!(err.current_tick, 0);
+    assert_eq!(err.command_tick, 0);
+    game.queue_command(2, order.clone()).unwrap();
+    game.queue_command(2, Command::ClearOrders { units: vec![unit] }).unwrap();
+    game.queue_command(3, order).unwrap();
+
+    game.update(DT);
+    assert_eq!(game.current_tick(), 1);
+    assert_eq!(queued(&game, unit), 0);
+    game.update(DT);
+    assert_eq!(queued(&game, unit), 0);
+    assert!(game.orders.is_empty());
+    assert!(game.queue_command(2, Command::ClearOrders { units: vec![unit] }).is_err());
+
+    game.update(DT);
+    assert_eq!(queued(&game, unit), 1);
+}
+
+#[test]
+fn state_hash_canonicalizes_command_recipients() {
+    let (mut first, team, a) = one_unit(vec2(320.0, 320.0), vec2(40.0, 40.0));
+    let b = first.spawn_unit(vec2(48.0, 40.0), TeamMember(team));
+    let (mut second, team, c) = one_unit(vec2(320.0, 320.0), vec2(40.0, 40.0));
+    let d = second.spawn_unit(vec2(48.0, 40.0), TeamMember(team));
+    assert_eq!(first.state_hash(), second.state_hash());
+    first.queue_next_command(Command::ClearOrders { units: vec![b, a, b] }).unwrap();
+    assert_ne!(first.state_hash(), second.state_hash());
+    second.queue_next_command(Command::ClearOrders { units: vec![c, d] }).unwrap();
+    assert_eq!(first.state_hash(), second.state_hash());
+}
+
+#[test]
+fn state_hash_tracks_simulation_ticks() {
+    let mut game = Game::new(vec2(320.0, 320.0));
+    let before = game.state_hash();
+    game.update(DT);
+    assert_ne!(before, game.state_hash());
 }

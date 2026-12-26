@@ -149,9 +149,11 @@ impl Game {
     }
 
     pub(super) fn rebuild_spacial_grid(&mut self) {
-        self.spacial_grid.rebuild(
-            &mut self.entities.query_mut::<BodyQuery>().into_iter().map(Body::from)
-        );
+        let mut bodies: Vec<_> = self.entities.query_mut::<BodyQuery>()
+            .into_iter().map(Body::from).collect();
+        // Stable entity order fixes neighbour traversal and collision pair order.
+        bodies.sort_unstable_by_key(|body| body.entity);
+        self.spacial_grid.rebuild(bodies);
     }
 }
 

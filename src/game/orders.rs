@@ -75,7 +75,7 @@ impl Game {
             .filter(|(.., member)| member.0 == team)
             .map(|(unit, pos, col, _)| (unit, pos.0.distance_squared(position), col.radius.max(reach)))
             .filter(|&(_, distance, reach)| distance <= reach * reach)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
             .map(|(unit, ..)| unit)
     }
 

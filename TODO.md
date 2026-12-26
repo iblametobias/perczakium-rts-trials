@@ -1,10 +1,10 @@
 # TODO
 
 ## Determinism
-1. [ ] Determinism: same commands give the same simulation
-   1. [ ] Route all player input through a `Command` queue stamped with a tick
-   2. [ ] State hash per tick + test across different thread counts
-   3. [ ] Decide on floats: same binary only, or cross-platform (fixed point / libm)
+1. [x] Determinism: same initial state, fixed timestep and tick-stamped commands give the same simulation
+   1. [x] Route all player input through a `Command` queue stamped with a tick
+   2. [x] State hash per tick + test across different thread counts
+   3. [x] Floats: same binary and platform only, not cross-platform bitwise equality
 
 ## Cleanup
 2. [ ] README: fix unit count (says 400 per team, `main.rs` spawns 2500)

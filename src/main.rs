@@ -1,5 +1,5 @@
 use macroquad::{color::colors, input, math::{Vec2, ivec2, vec2}, text};
-use perczakium_rts_trials::{camera::Camera, map::Tile, game::{Game, TeamColor, TeamMember}, selection::{SelectMode, Selection}, update_manager::UpdateManager};
+use perczakium_rts_trials::{camera::Camera, map::Tile, game::{Command, Game, TeamColor, TeamMember}, selection::{SelectMode, Selection}, update_manager::UpdateManager};
 
 #[macroquad::main("RTS Trials")]
 async fn main() {
@@ -80,7 +80,7 @@ async fn main() {
         current_task = (current_task + 1) % tasks.len();
 
         for team in 0..4 {
-            game.set_task(positions[tasks[current_task][team]], teams[team]);
+            game.queue_next_command(Command::SetTeamTask { team: teams[team], destination: positions[tasks[current_task][team]] }).expect("queue team task");
         }
     };
 
@@ -132,7 +132,7 @@ async fn main() {
         // hold B to build walls, V to erase them
         for (key, tile) in [(input::KeyCode::B, Tile::Wall), (input::KeyCode::V, Tile::Open)] {
             if input::is_key_down(key) {
-                game.set_tile(camera.to_world_position(input::mouse_position().into()), tile);
+                game.queue_next_command(Command::SetTile { position: camera.to_world_position(input::mouse_position().into()), tile }).expect("queue tile edit");
             }
         }
 
@@ -162,11 +162,11 @@ async fn main() {
             }
             if input::is_mouse_button_pressed(input::MouseButton::Right) {
                 let units = selection.recipients(&mut game, team);
-                game.order(units, world, shift);
+                game.queue_next_command(Command::Order { units, destination: world, append: shift }).expect("queue order");
             }
             if input::is_key_pressed(input::KeyCode::E) {
                 let units = selection.recipients(&mut game, team);
-                game.clear_orders(units);
+                game.queue_next_command(Command::ClearOrders { units }).expect("queue clear orders");
             }
         }
 

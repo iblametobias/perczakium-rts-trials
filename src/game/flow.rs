@@ -1,10 +1,10 @@
-use std::sync::{Arc, mpsc};
+use std::{hash::{Hash, Hasher}, sync::{Arc, mpsc}, time::Duration};
 
 use macroquad::math::Vec2;
 
 use crate::map::{FlowField, Map};
 
-use super::{Game, OrderId, Position, Tasks, Velocity};
+use super::{Game, OrderId, Position, Tasks, Velocity, determinism::{StateHasher, hash_vec2}};
 
 /// Every flow field is refreshed once in this many ticks
 const REPATH_TICKS: usize = 12;
@@ -28,6 +28,7 @@ struct FlowJob {
 
 pub(super) struct FlowBatch {
     pub(super) apply_tick: usize,
+    pub(super) input_hash: u64,
     pub(super) fields:     mpsc::Receiver<Vec<(OrderId, FlowField)>>,
 }
 
@@ -78,7 +79,20 @@ impl Game {
 
         let fields = batch.fields.try_recv().unwrap_or_else(|_| {
             self.waits += 1;
-            batch.fields.recv().expect("flow field job died")
+            // If update is running inside a Rayon pool, let its queued job
+            // make progress even when the pool has only one worker.
+            if rayon::current_thread_index().is_none() {
+                batch.fields.recv().expect("flow field job died")
+            } else {
+                loop {
+                    rayon::yield_now();
+                    match batch.fields.recv_timeout(Duration::from_millis(1)) {
+                        Ok(fields) => break fields,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("flow field job died"),
+                    }
+                }
+            }
         });
         self.batches += 1;
 
@@ -112,6 +126,17 @@ impl Game {
             })
             .collect();
 
+        // Hash submitted inputs, not the timing-dependent state of the receiver.
+        let mut hash = StateHasher::default();
+        map.hash_state(&mut hash);
+        jobs.len().hash(&mut hash);
+        for job in &jobs {
+            job.order.hash(&mut hash);
+            hash_vec2(job.destination, &mut hash);
+            job.load.hash(&mut hash);
+        }
+        let input_hash = hash.finish();
+
         let (sender, fields) = mpsc::channel();
         rayon::spawn(move || {
             let built = jobs.into_par_iter()
@@ -122,7 +147,7 @@ impl Game {
             let _ = sender.send(built);
         });
 
-        self.batch = Some(FlowBatch { apply_tick: self.tick + APPLY_DELAY, fields });
+        self.batch = Some(FlowBatch { apply_tick: self.tick + APPLY_DELAY, input_hash, fields });
     }
 
     /// Weight of the units on each tile, as seen by those carrying out `order`

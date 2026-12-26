@@ -1,3 +1,5 @@
+mod command;
+mod determinism;
 mod flow;
 mod orders;
 mod physics;
@@ -17,6 +19,7 @@ use orders::Order;
 use physics::GRID_CELL_SIZE;
 use units::test_unit_builder;
 
+pub use command::{Command, CommandTickError};
 pub use flow::APPLY_DELAY;
 pub use orders::OrderId;
 pub use physics::{Body, BodyQuery};
@@ -31,6 +34,7 @@ pub struct Game {
     flows:          HashMap<OrderId, FlowField>,
     map_dirty:      bool,
     tick:           usize,
+    commands:       BTreeMap<usize, Vec<Command>>,
     repath_cursor:  usize,
     /// Orders waiting for a new flow field
     pending:        VecDeque<OrderId>,
@@ -61,6 +65,7 @@ impl Game {
             flows:          HashMap::new(),
             map_dirty:      false,
             tick:           0,
+            commands:       BTreeMap::new(),
             repath_cursor:  0,
             pending:        VecDeque::new(),
             batch:          None,
@@ -78,6 +83,7 @@ impl Game {
         let dt = delta_time.as_secs_f32();
 
         self.tick += 1;
+        self.apply_commands();
         self.store_previous_positions();
         let active = self.sweep_orders();
 

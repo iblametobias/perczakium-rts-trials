@@ -1,3 +1,4 @@
+use std::hash::{Hash, Hasher};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use macroquad::math::{IVec2, Vec2, ivec2, vec2};
@@ -172,6 +173,21 @@ impl Map {
     }
 }
 
+impl Map {
+    pub(crate) fn hash_state(&self, hash: &mut impl Hasher) {
+        let size = self.tiles.get_size();
+        size.x.hash(hash);
+        size.y.hash(hash);
+        self.tiles.get_tile_size().to_bits().hash(hash);
+        for tile in &self.tiles {
+            match tile {
+                Tile::Open => 0u8.hash(hash),
+                Tile::Wall => 1u8.hash(hash),
+            }
+        }
+    }
+}
+
 /// Waypoints towards a single goal, shared by every unit heading there
 pub struct FlowField {
     goal:    Vec2,
@@ -268,6 +284,25 @@ impl FlowField {
             ((target - position) / arrival_radius).clamp_length_max(1.0)
         } else {
             (target - position).normalize_or_zero()
+        }
+    }
+
+    pub(crate) fn hash_state(&self, hash: &mut impl Hasher) {
+        self.goal.x.to_bits().hash(hash);
+        self.goal.y.to_bits().hash(hash);
+        let size = self.targets.get_size();
+        size.x.hash(hash);
+        size.y.hash(hash);
+        self.targets.get_tile_size().to_bits().hash(hash);
+        for target in &self.targets {
+            match target {
+                Some(position) => {
+                    1u8.hash(hash);
+                    position.x.to_bits().hash(hash);
+                    position.y.to_bits().hash(hash);
+                }
+                None => 0u8.hash(hash),
+            }
         }
     }
 }
