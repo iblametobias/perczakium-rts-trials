@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, collections::{BTreeSet, HashMap}, sync::{Arc, mpsc}, time::Duration};
+use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, sync::{Arc, mpsc}, time::Duration};
 
 use macroquad::{color, math::Vec2, shapes, texture::{self, DrawTextureParams, Image, Texture2D}};
 
@@ -15,6 +15,7 @@ const _: () =
     assert!(GRID_CELL_SIZE >= 2.0 * TEST_UNIT_COLLIDER.radius + 2.0 * MAX_SOLVER_DRIFT);
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
+const SELECTION_COLOR: color::Color = color::GREEN;
 
 const TASK_PRIORITY: f32 = 1.0;
 
@@ -29,6 +30,10 @@ const ARRIVAL_RADIUS: f32 = 128.0;
 const REPATH_TICKS: usize = 12;
 /// A batch of flow fields is applied this many ticks after it is submitted
 pub const APPLY_DELAY: usize = 3;
+/// Most fields in one batch, so that many orders cannot make it late
+const MAX_BATCH: usize = 8;
+/// A unit has arrived within this times the square root of the group size
+const ARRIVAL_PACKING: f32 = 2.5;
 /// A team settling around its goal does not count as a crowd for itself
 const GOAL_CALM_RADIUS: f32 = 160.0;
 const STUCK_SPEED: f32 = 5.0;
@@ -40,10 +45,18 @@ const AVOID_MARGIN: f32 = 0.8;
 const AVOID_VIEW_RANGE: f32 = 8.0;
 
 
+pub type OrderId = u64;
+
+/// A destination shared by every unit it was given to
+struct Order {
+    destination:    Vec2,
+    arrival_radius: f32,
+    _attack:        bool,
+}
+
 /// Owns everything it reads, so it can run while the game moves on
 struct FlowJob {
-    team:        hecs::Entity,
-    generation:  u32,
+    order:       OrderId,
     map:         Arc<Map>,
     destination: Vec2,
     load:        Vec<u32>,
@@ -51,21 +64,21 @@ struct FlowJob {
 
 struct FlowBatch {
     apply_tick: usize,
-    fields:     mpsc::Receiver<Vec<(hecs::Entity, u32, FlowField)>>,
+    fields:     mpsc::Receiver<Vec<(OrderId, FlowField)>>,
 }
 
 pub struct Game {
     pub entities:   hecs::World,
     map_border:     Vec2,
     pub map:        Map,
-    flows:          HashMap<hecs::Entity, FlowField>,
+    orders:         BTreeMap<OrderId, Order>,
+    next_order:     OrderId,
+    flows:          HashMap<OrderId, FlowField>,
     map_dirty:      bool,
     tick:           usize,
     repath_cursor:  usize,
-    /// Teams waiting for a new flow field
-    pending:        BTreeSet<hecs::Entity>,
-    /// Bumped on every order, to drop fields built for an older one
-    generations:    HashMap<hecs::Entity, u32>,
+    /// Orders waiting for a new flow field
+    pending:        VecDeque<OrderId>,
     batch:          Option<FlowBatch>,
     batches:        usize,
     waits:          usize,
@@ -88,12 +101,13 @@ impl Game {
         Self {
             map_border,
             map:            Map::new(map_border),
+            orders:         BTreeMap::new(),
+            next_order:     0,
             flows:          HashMap::new(),
             map_dirty:      false,
             tick:           0,
             repath_cursor:  0,
-            pending:        BTreeSet::new(),
-            generations:    HashMap::new(),
+            pending:        VecDeque::new(),
             batch:          None,
             batches:        0,
             waits:          0,
@@ -110,13 +124,15 @@ impl Game {
 
         self.tick += 1;
         self.store_previous_positions();
+        let active = self.sweep_orders();
 
         if std::mem::take(&mut self.map_dirty) {
             self.rebuild_flow_fields();
         } else {
-            self.repath();
+            self.repath(&active);
         }
         self.update_flow_fields();
+        self.advance_tasks();
 
         self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
         self.measure("steer_and_integrate", |g| g.steer_and_integrate(dt));
@@ -129,7 +145,7 @@ impl Game {
         self.clamp_to_map();
     }
 
-    pub fn render(&self, alpha: f32, camera: &Camera) {
+    pub fn render(&self, alpha: f32, camera: &Camera, selected: &BTreeSet<hecs::Entity>) {
         for (i, &tile) in (&self.map.tiles).into_iter().enumerate() {
             if tile == Tile::Wall {
                 let p = camera.to_screen_position(self.map.tiles.index_to_position(i));
@@ -139,6 +155,18 @@ impl Game {
         }
 
         let circle = self.circle.get_or_init(circle_texture);
+
+        // rings go under all units, so they never cover a neighbour
+        for (unit, pos, prev, col) in self.entities
+            .query::<(hecs::Entity, &Position, &PreviousPosition, &Collider)>()
+            .iter()
+        {
+            if !selected.contains(&unit) { continue; }
+
+            let r = col.radius * camera.zoom;
+            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+            draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
+        }
 
         for (pos, prev, col, team) in self.entities
             .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
@@ -150,12 +178,7 @@ impl Game {
 
             let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
 
-            let r = col.radius * camera.zoom;
-
-            texture::draw_texture_ex(circle, p.x - r, p.y - r, color, DrawTextureParams {
-                dest_size: Some(Vec2::splat(2.0 * r)),
-                ..Default::default()
-            });
+            draw_disc(circle, p, col.radius * camera.zoom, color);
         }
     }
 
@@ -167,12 +190,75 @@ impl Game {
         self.entities.spawn(test_unit_builder(pos, team).build())
     }
 
+    /// Sends units to `destination`, after their current tasks if `append`
+    pub fn order(&mut self, units: impl IntoIterator<Item = hecs::Entity>, destination: Vec2, append: bool) {
+        let units: BTreeSet<_> = units.into_iter()
+            .filter(|&unit| self.entities.satisfies::<&Tasks>(unit))
+            .collect();
+
+        if units.is_empty() { return; }
+
+        let id = self.next_order;
+        self.next_order += 1;
+
+        let arrival_radius = (ARRIVAL_PACKING * (units.len() as f32).sqrt()).max(TILE_SIZE);
+        self.orders.insert(id, Order { destination, arrival_radius, _attack: false });
+        self.pending.push_back(id);
+
+        for unit in units {
+            let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
+            if !append { tasks.queue.clear(); }
+            tasks.queue.push_back(id);
+        }
+    }
+
+    /// Stops units and forgets everything queued for them
+    pub fn clear_orders(&mut self, units: impl IntoIterator<Item = hecs::Entity>) {
+        for unit in units {
+            if let Ok(tasks) = self.entities.query_one_mut::<&mut Tasks>(unit) {
+                *tasks = Tasks::default();
+            }
+        }
+    }
+
     pub fn set_task(&mut self, destination: Vec2, team: hecs::Entity) {
-        self.entities
-            .insert_one(team, TeamTask { destination, _attack: false })
-            .unwrap();
-        *self.generations.entry(team).or_default() += 1;
-        self.pending.insert(team);
+        let units = self.team_units(team);
+        self.order(units, destination, false);
+    }
+
+    pub fn unset_task(&mut self, team: hecs::Entity) {
+        let units = self.team_units(team);
+        self.clear_orders(units);
+    }
+
+    pub fn team_units(&mut self, team: hecs::Entity) -> Vec<hecs::Entity> {
+        self.entities.query_mut::<(hecs::Entity, &TeamMember)>()
+            .into_iter()
+            .filter(|(_, member)| member.0 == team)
+            .map(|(unit, _)| unit)
+            .collect()
+    }
+
+    /// The team's unit closest to `position`, no further than its radius or `reach`
+    pub fn unit_at(&mut self, team: hecs::Entity, position: Vec2, reach: f32) -> Option<hecs::Entity> {
+        self.entities.query_mut::<(hecs::Entity, &Position, &Collider, &TeamMember)>()
+            .into_iter()
+            .filter(|(.., member)| member.0 == team)
+            .map(|(unit, pos, col, _)| (unit, pos.0.distance_squared(position), col.radius.max(reach)))
+            .filter(|&(_, distance, reach)| distance <= reach * reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(unit, ..)| unit)
+    }
+
+    /// The team's units inside the box spanned by two corners
+    pub fn units_in(&mut self, team: hecs::Entity, a: Vec2, b: Vec2) -> Vec<hecs::Entity> {
+        let (min, max) = (a.min(b), a.max(b));
+
+        self.entities.query_mut::<(hecs::Entity, &Position, &TeamMember)>()
+            .into_iter()
+            .filter(|(_, pos, member)| member.0 == team && pos.0.cmpge(min).all() && pos.0.cmple(max).all())
+            .map(|(unit, ..)| unit)
+            .collect()
     }
 
     pub fn set_tile(&mut self, position: Vec2, tile: Tile) {
@@ -181,8 +267,9 @@ impl Game {
 
     /// Call after editing `map` directly
     pub fn rebuild_flow_fields(&mut self) {
-        for (team, _) in self.tasks() {
-            self.pending.insert(team);
+        let orders: Vec<_> = self.orders.keys().copied().collect();
+        for id in orders {
+            self.request(id);
         }
     }
 
@@ -191,25 +278,40 @@ impl Game {
         (self.batches, self.waits)
     }
 
-    fn tasks(&mut self) -> Vec<(hecs::Entity, Vec2)> {
-        self.entities.query_mut::<(hecs::Entity, &TeamTask)>()
-            .into_iter()
-            .map(|(team, task)| (team, task.destination))
-            .collect()
+    fn request(&mut self, id: OrderId) {
+        if !self.pending.contains(&id) {
+            self.pending.push_back(id);
+        }
     }
 
-    /// Refreshes one team's field at a time, to spread the cost over ticks
-    fn repath(&mut self) {
-        let tasks = self.tasks();
+    /// Drops orders no unit refers to, and returns the ones being carried out
+    fn sweep_orders(&mut self) -> Vec<OrderId> {
+        let mut used = BTreeSet::new();
+        let mut active = BTreeSet::new();
 
-        if tasks.is_empty() || self.tick % (REPATH_TICKS / tasks.len()).max(1) != 0 { return; }
+        for tasks in self.entities.query_mut::<&Tasks>() {
+            used.extend(tasks.following);
+            used.extend(tasks.queue.iter().copied());
+            active.extend(tasks.queue.front().copied());
+        }
 
-        let (team, _) = tasks[self.repath_cursor % tasks.len()];
+        self.orders.retain(|id, _| used.contains(id));
+        self.flows.retain(|id, _| used.contains(id));
+        self.pending.retain(|id| used.contains(id));
+
+        active.into_iter().collect()
+    }
+
+    /// Refreshes one order's field at a time, to spread the cost over ticks
+    fn repath(&mut self, active: &[OrderId]) {
+        if active.is_empty() || self.tick % (REPATH_TICKS / active.len()).max(1) != 0 { return; }
+
+        let id = active[self.repath_cursor % active.len()];
         self.repath_cursor += 1;
-        self.pending.insert(team);
+        self.request(id);
     }
 
-    /// Applies the batch that is due, then submits the pending teams if none is in flight
+    /// Applies the batch that is due, then submits pending orders if none is in flight
     fn update_flow_fields(&mut self) {
         let due = self.batch.as_ref().is_some_and(|b| b.apply_tick == self.tick);
         let submit = !self.pending.is_empty() && (due || self.batch.is_none());
@@ -231,9 +333,10 @@ impl Game {
         });
         self.batches += 1;
 
-        for (team, generation, flow) in fields {
-            if self.generation(team) == generation {
-                self.flows.insert(team, flow);
+        for (id, flow) in fields {
+            // the order may have been cancelled while its field was being built
+            if self.orders.contains_key(&id) {
+                self.flows.insert(id, flow);
             }
         }
     }
@@ -241,29 +344,29 @@ impl Game {
     fn submit_batch(&mut self) {
         use rayon::prelude::*;
 
+        // units waiting for a first field go ahead of refreshes
+        self.pending.make_contiguous().sort_by_key(|id| self.flows.contains_key(id));
+        let count = self.pending.len().min(MAX_BATCH);
+        let ids: Vec<_> = self.pending.drain(..count).collect();
+
         let map = Arc::new(self.map.clone());
-        let mut jobs = Vec::new();
+        let jobs: Vec<_> = ids.into_iter()
+            .map(|id| {
+                let destination = self.orders[&id].destination;
 
-        for team in std::mem::take(&mut self.pending) {
-            let Ok(destination) = self.entities.get::<&TeamTask>(team).map(|t| t.destination) else {
-                continue;
-            };
-
-            jobs.push(FlowJob {
-                team,
-                generation: self.generation(team),
-                map:        map.clone(),
-                destination,
-                load:       self.crowd_load(team, destination),
-            });
-        }
-
-        if jobs.is_empty() { return; }
+                FlowJob {
+                    order: id,
+                    map:   map.clone(),
+                    destination,
+                    load:  self.crowd_load(id, destination),
+                }
+            })
+            .collect();
 
         let (sender, fields) = mpsc::channel();
         rayon::spawn(move || {
             let built = jobs.into_par_iter()
-                .map(|job| (job.team, job.generation, FlowField::new(&job.map, job.destination, &job.load)))
+                .map(|job| (job.order, FlowField::new(&job.map, job.destination, &job.load)))
                 .collect();
 
             // fails only if the game is already gone
@@ -273,16 +376,12 @@ impl Game {
         self.batch = Some(FlowBatch { apply_tick: self.tick + APPLY_DELAY, fields });
     }
 
-    fn generation(&self, team: hecs::Entity) -> u32 {
-        self.generations.get(&team).copied().unwrap_or(0)
-    }
-
-    /// Weight of the units on each tile, as seen by `team` heading to `destination`
-    fn crowd_load(&mut self, team: hecs::Entity, destination: Vec2) -> Vec<u32> {
+    /// Weight of the units on each tile, as seen by those carrying out `order`
+    fn crowd_load(&mut self, order: OrderId, destination: Vec2) -> Vec<u32> {
         let mut load = vec![0; self.map.tiles.get_tile_count()];
 
-        for (pos, vel, member) in self.entities.query_mut::<(&Position, &Velocity, &TeamMember)>() {
-            if member.0 == team && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS {
+        for (pos, vel, tasks) in self.entities.query_mut::<(&Position, &Velocity, &Tasks)>() {
+            if tasks.queue.contains(&order) && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS {
                 continue;
             }
 
@@ -294,11 +393,22 @@ impl Game {
         load
     }
 
-    pub fn unset_task(&mut self, team: hecs::Entity) {
-        let _ = self.entities.remove_one::<TeamTask>(team);
-        *self.generations.entry(team).or_default() += 1;
-        self.pending.remove(&team);
-        self.flows.remove(&team);
+    /// Moves units on to newly built fields, and to their next task once they arrive
+    fn advance_tasks(&mut self) {
+        let (flows, orders, map) = (&self.flows, &self.orders, &self.map);
+
+        for (pos, tasks) in self.entities.query_mut::<(&Position, &mut Tasks)>() {
+            let Some(&current) = tasks.queue.front() else { continue };
+            let Some(flow) = flows.get(&current) else { continue };
+            tasks.following = Some(current);
+
+            let Some(&next) = tasks.queue.get(1) else { continue };
+
+            if flows.contains_key(&next) && flow.reached(map, pos.0, orders[&current].arrival_radius) {
+                tasks.queue.pop_front();
+                tasks.following = Some(next);
+            }
+        }
     }
 
     fn store_previous_positions(&mut self) {
@@ -321,14 +431,18 @@ impl Game {
             &Thrust,
             &Resistance,
             &Collider,
-            &TeamMember,
+            &Tasks,
         )>().into_iter_batched(256)
             .par_bridge()
             .for_each(|batch|
-                for (this, pos, vel, mass, thrust, drag, col, team) in batch {
-                let task = flows
-                    .get(&team.0)
-                    .map_or(Vec2::ZERO, |flow| flow.steer(pos.0, ARRIVAL_RADIUS));
+                for (this, pos, vel, mass, thrust, drag, col, tasks) in batch {
+                let task = tasks.following
+                    .and_then(|id| flows.get(&id))
+                    .map_or(Vec2::ZERO, |flow| {
+                        // no slowing down for a waypoint the unit is about to leave
+                        let onwards = tasks.queue.get(1).is_some_and(|next| flows.contains_key(next));
+                        flow.steer(pos.0, if onwards { 1.0 } else { ARRIVAL_RADIUS })
+                    });
 
                 let (avoid, blockers) = avoidance(
                     grid, this, pos.0, vel.0, col.radius, mass.0,
@@ -437,6 +551,13 @@ impl Game {
     }
 }
 
+fn draw_disc(circle: &Texture2D, center: Vec2, radius: f32, color: color::Color) {
+    texture::draw_texture_ex(circle, center.x - radius, center.y - radius, color, DrawTextureParams {
+        dest_size: Some(Vec2::splat(2.0 * radius)),
+        ..Default::default()
+    });
+}
+
 /// White antialiased disc, tinted when drawn
 fn circle_texture() -> Texture2D {
     let size = CIRCLE_TEXTURE_SIZE;
@@ -533,10 +654,12 @@ pub struct TeamMember(pub hecs::Entity);
 #[derive(Default, Debug, Clone, Copy)]
 pub struct TeamColor(pub color::Color);
 
-#[derive(Default, Debug, Clone, Copy)]
-pub struct TeamTask {
-    destination: Vec2,
-    _attack:     bool,
+/// What a unit has been told to do, oldest first
+#[derive(Default, Debug, Clone)]
+pub struct Tasks {
+    queue:     VecDeque<OrderId>,
+    /// The order being steered by. Lags behind while a new field is built
+    following: Option<OrderId>,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -582,6 +705,7 @@ fn test_unit_builder(pos: Vec2, team: TeamMember) -> hecs::EntityBuilder {
             mass:       TEST_UNIT_MASS,
         })
         .add(TEST_UNIT_COLLIDER)
+        .add(Tasks::default())
         .add_bundle(get_unit_movement_spec(
             TEST_UNIT_ACCELERATION_TIME,
             TEST_UNIT_SPEED,
@@ -728,6 +852,107 @@ mod tests {
         }
     }
 
+    fn position(game: &Game, unit: hecs::Entity) -> Vec2 {
+        game.entities.get::<&Position>(unit).unwrap().0
+    }
+
+    fn queued(game: &Game, unit: hecs::Entity) -> usize {
+        game.entities.get::<&Tasks>(unit).unwrap().queue.len()
+    }
+
+    fn block(game: &mut Game, team: hecs::Entity, corner: Vec2, count: usize) -> Vec<hecs::Entity> {
+        let side = (count as f32).sqrt().ceil() as usize;
+        (0..count)
+            .map(|i| game.spawn_unit(corner + vec2((i % side) as f32, (i / side) as f32) * 4.0, TeamMember(team)))
+            .collect()
+    }
+
+    #[test]
+    fn only_ordered_units_move() {
+        let start = vec2(40.0, 40.0);
+        let (mut game, team, unit) = one_unit(vec2(320.0, 320.0), start);
+        let idle = game.spawn_unit(vec2(40.0, 280.0), TeamMember(team));
+        game.order([unit], vec2(200.0, 40.0), false);
+
+        for _ in 0..40 { game.update(DT); }
+
+        assert!(position(&game, unit).x > start.x);
+        assert_eq!(position(&game, idle), vec2(40.0, 280.0));
+    }
+
+    #[test]
+    fn queued_waypoints_are_visited_in_order_without_stopping() {
+        let (first, second) = (vec2(200.0, 40.0), vec2(200.0, 200.0));
+        let (mut game, _, unit) = one_unit(vec2(320.0, 320.0), vec2(40.0, 40.0));
+        game.order([unit], first, false);
+        game.order([unit], second, true);
+
+        let mut switched = false;
+        for tick in 0..600 {
+            game.update(DT);
+            if !switched && queued(&game, unit) == 1 {
+                switched = true;
+                assert!(position(&game, unit).distance(first) <= TILE_SIZE + 1.0);
+            }
+            if (60..220).contains(&tick) {
+                let speed = game.entities.get::<&Velocity>(unit).unwrap().0.length();
+                assert!(speed > 10.0, "slowed to {speed} on tick {tick}");
+            }
+        }
+
+        assert!(switched);
+        assert!(position(&game, unit).distance(second) < TILE_SIZE);
+    }
+
+    #[test]
+    fn a_new_order_replaces_the_queue_and_clearing_stops() {
+        let (mut game, _, unit) = one_unit(vec2(320.0, 320.0), vec2(160.0, 160.0));
+        game.order([unit], vec2(300.0, 160.0), false);
+        game.order([unit], vec2(300.0, 300.0), true);
+        game.order([unit], vec2(20.0, 160.0), false);
+        assert_eq!(queued(&game, unit), 1);
+
+        game.order([unit], vec2(20.0, 20.0), true);
+        for _ in 0..40 { game.update(DT); }
+        game.clear_orders([unit]);
+        assert_eq!(queued(&game, unit), 0);
+
+        // momentum runs out, then nothing moves it
+        for _ in 0..200 { game.update(DT); }
+        let rest = position(&game, unit);
+        for _ in 0..40 { game.update(DT); }
+        assert!(position(&game, unit).distance(rest) < 0.01);
+        assert!(game.orders.is_empty() && game.flows.is_empty());
+    }
+
+    #[test]
+    fn a_whole_group_moves_on_from_a_waypoint() {
+        let mut game = Game::new(vec2(640.0, 360.0));
+        let team = game.spawn_team(color::RED);
+        let units = block(&mut game, team, vec2(40.0, 40.0), 400);
+        game.order(units.iter().copied(), vec2(320.0, 80.0), false);
+        game.order(units.iter().copied(), vec2(560.0, 280.0), true);
+
+        for _ in 0..1500 { game.update(DT); }
+
+        let stuck = units.iter().filter(|&&unit| queued(&game, unit) > 1).count();
+        assert_eq!(stuck, 0);
+    }
+
+    #[test]
+    fn many_orders_are_built_over_several_batches() {
+        let mut game = Game::new(vec2(320.0, 320.0));
+        let team = game.spawn_team(color::RED);
+        let units = block(&mut game, team, vec2(40.0, 40.0), MAX_BATCH * 2 + 1);
+        for (i, &unit) in units.iter().enumerate() {
+            game.order([unit], vec2(280.0, 20.0 + 14.0 * i as f32), false);
+        }
+
+        for _ in 0..APPLY_DELAY * 3 + 1 { game.update(DT); }
+
+        assert_eq!(game.flows.len(), units.len());
+    }
+
     /// Orders, cancellations and wall edits while batches are in flight
     fn scripted_run() -> Vec<[u32; 4]> {
         let mut game = Game::new(vec2(640.0, 360.0));
@@ -754,6 +979,11 @@ mod tests {
             if tick == 41 { game.set_task(corners[2], teams[0]); }
             if tick == 42 { game.unset_task(teams[1]); }
             if tick == 90 { game.set_task(corners[0], teams[1]); }
+            if tick == 100 {
+                let half: Vec<_> = game.team_units(teams[2]).into_iter().step_by(2).collect();
+                game.order(half.iter().copied(), corners[3], false);
+                game.order(half, corners[0], true);
+            }
             game.update(DT);
         }
 

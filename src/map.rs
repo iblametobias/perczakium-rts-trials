@@ -96,11 +96,16 @@ impl Map {
             }
 
             let Some(i) = self.tiles.tile_to_index(tile) else { return false };
-            spent += penalty[i];
+            spent += penalty.get(i).copied().unwrap_or(0);
             if spent > budget { return false; }
         }
 
         self.is_open(end)
+    }
+
+    /// Whether no wall lies on the straight line between two points
+    pub fn can_see(&self, a: Vec2, b: Vec2) -> bool {
+        self.clear_line(a, b, &[], 0)
     }
 
     /// Extra cost of each tile, from the crowd around it and from nearby walls
@@ -246,6 +251,11 @@ impl FlowField {
         }
 
         Self { goal, targets }
+    }
+
+    /// Whether `position` is within `radius` of the goal with no wall in between
+    pub fn reached(&self, map: &Map, position: Vec2, radius: f32) -> bool {
+        position.distance_squared(self.goal) <= radius * radius && map.can_see(position, self.goal)
     }
 
     /// Desired movement, length 0..=1. Slows down within `arrival_radius` of a visible goal

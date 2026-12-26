@@ -1,5 +1,5 @@
 use macroquad::{color::colors, input, math::{Vec2, ivec2, vec2}, text};
-use perczakium_rts_trials::{camera::Camera, map::Tile, game::{Game, TeamColor, TeamMember}, update_manager::UpdateManager};
+use perczakium_rts_trials::{camera::Camera, map::Tile, game::{Game, TeamColor, TeamMember}, selection::{SelectMode, Selection}, update_manager::UpdateManager};
 
 #[macroquad::main("RTS Trials")]
 async fn main() {
@@ -33,6 +33,7 @@ async fn main() {
     let mut update_manager = UpdateManager::new(20.0);
 
     let mut currently_selected = None;
+    let mut selection = Selection::default();
 
     let team_unit_count = 50i32.pow(2);
     let team_unit_spacing = 4.0;
@@ -110,17 +111,18 @@ async fn main() {
             macroquad::miniquad::window::set_fullscreen(fullscreen);
         }
 
-        if input::is_key_pressed(input::KeyCode::Key1) {
-            currently_selected = Some(0);
-        }
-        if input::is_key_pressed(input::KeyCode::Key2) {
-            currently_selected = Some(1);
-        }
-        if input::is_key_pressed(input::KeyCode::Key3) {
-            currently_selected = Some(2);
-        }
-        if input::is_key_pressed(input::KeyCode::Key4) {
-            currently_selected = Some(3);
+        // 1-4 take control of a team, 0 lets go
+        for (key, team) in [
+            (input::KeyCode::Key1, Some(0)),
+            (input::KeyCode::Key2, Some(1)),
+            (input::KeyCode::Key3, Some(2)),
+            (input::KeyCode::Key4, Some(3)),
+            (input::KeyCode::Key0, None),
+        ] {
+            if input::is_key_pressed(key) && currently_selected != team {
+                currently_selected = team;
+                selection.clear();
+            }
         }
 
         if input::is_key_pressed(input::KeyCode::F1) {
@@ -139,21 +141,33 @@ async fn main() {
         });
         update_manager.draw_profiler();
 
+        // left click or drag selects: shift adds, ctrl removes
+        // right click orders (shift queues), E clears the queue
         if let Some(selected) = currently_selected {
+            let team = teams[selected];
+            let mouse = Vec2::from(input::mouse_position());
+            let world = camera.to_world_position(mouse);
+            let shift = input::is_key_down(input::KeyCode::LeftShift) || input::is_key_down(input::KeyCode::RightShift);
+            let ctrl = input::is_key_down(input::KeyCode::LeftControl) || input::is_key_down(input::KeyCode::RightControl);
+
+            if input::is_mouse_button_pressed(input::MouseButton::Left) {
+                selection.press(mouse, world);
+            }
+            if input::is_mouse_button_released(input::MouseButton::Left) {
+                let mode = if shift { SelectMode::Add }
+                    else if ctrl { SelectMode::Remove }
+                    else { SelectMode::Replace };
+
+                selection.release(&mut game, team, mouse, world, camera.zoom, mode);
+            }
             if input::is_mouse_button_pressed(input::MouseButton::Right) {
-                game.set_task(
-                    camera.to_world_position(input::mouse_position().into()),
-                    teams[selected]
-                );
+                let units = selection.recipients(&mut game, team);
+                game.order(units, world, shift);
             }
             if input::is_key_pressed(input::KeyCode::E) {
-                game.unset_task(
-                    teams[selected]
-                );
+                let units = selection.recipients(&mut game, team);
+                game.clear_orders(units);
             }
-        }
-        if input::is_mouse_button_pressed(input::MouseButton::Left) {
-            currently_selected = None;
         }
 
         camera.position = map_border / display_size * Vec2::from(input::mouse_position());
@@ -161,15 +175,20 @@ async fn main() {
 
         if let Some(selected) = currently_selected {
             let &TeamColor(color) = game.entities.query_one_mut::<&TeamColor>(teams[selected]).unwrap();
+            let count = match selection.units.len() {
+                0 => "whole team".to_string(),
+                n => format!("{n} units"),
+            };
             text::draw_text(
-                "Selected",
+                format!("Selected: {count}"),
                 22.0, display_size.y - 22.0,
                 20.0,
                 color
             );
         }
 
-        game.render(update_manager.get_alpha(), &camera);
+        game.render(update_manager.get_alpha(), &camera, &selection.units);
+        selection.draw_box(Vec2::from(input::mouse_position()), &camera);
 
         macroquad::window::next_frame().await
     }

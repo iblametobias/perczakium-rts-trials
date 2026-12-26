@@ -2,10 +2,14 @@
 
 | Key / Input | Action |
 |---|---|
-| `1`/`2`/`3`/`4` | Select a team |
-| `Right Click` | Set the selected team's target |
-| `E` | Clear the selected team's target |
-| `Left Click` | Deselect team |
+| `1`/`2`/`3`/`4` | Control a team (switching clears the unit selection) |
+| `0` | Stop controlling a team |
+| `Left Click` / drag | Select a unit or all units in a box |
+| `Shift` + select | Add to the selection |
+| `Ctrl` + select | Remove from the selection |
+| `Right Click` | Order the selection, or the whole team if nothing is selected |
+| `Shift` + `Right Click` | Queue the order after the current ones |
+| `E` | Clear the queue and stop |
 | `F1` | Cycle team targets |
 | `B` (hold) | Build walls under the cursor |
 | `V` (hold) | Erase walls under the cursor |
