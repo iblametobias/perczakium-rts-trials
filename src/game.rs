@@ -23,6 +23,13 @@ const BLOCKED_BACKOFF: f32 = 0.5;
 
 const ARRIVAL_RADIUS: f32 = 128.0;
 
+/// Every flow field is refreshed once in this many ticks
+const REPATH_TICKS: usize = 12;
+/// A team settling around its goal does not count as a crowd for itself
+const GOAL_CALM_RADIUS: f32 = 160.0;
+const STUCK_SPEED: f32 = 5.0;
+const STUCK_LOAD: u32 = 3;
+
 const AVOID_PRIORITY: f32 = 3.0;
 const AVOID_PREDICTION_TIME: f32 = 0.5;
 const AVOID_MARGIN: f32 = 0.8;
@@ -35,6 +42,8 @@ pub struct Game {
     pub map:        Map,
     flows:          HashMap<hecs::Entity, FlowField>,
     map_dirty:      bool,
+    tick:           usize,
+    repath_cursor:  usize,
     spacial_grid:   SpacialIndex<Body>,
     pairs:          Vec<(u32, u32)>,
     profilers:      HashMap<&'static str, Profiler>,
@@ -54,6 +63,8 @@ impl Game {
             map:            Map::new(map_border),
             flows:          HashMap::new(),
             map_dirty:      false,
+            tick:           0,
+            repath_cursor:  0,
             entities:       hecs::World::new(),
             pairs:          Vec::new(),
             spacial_grid:   SpacialIndex::new(map_border, GRID_CELL_SIZE),
@@ -68,6 +79,8 @@ impl Game {
 
         if std::mem::take(&mut self.map_dirty) {
             self.measure("flow_fields", Self::rebuild_flow_fields);
+        } else {
+            self.repath();
         }
 
         self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
@@ -116,7 +129,7 @@ impl Game {
         self.entities
             .insert_one(team, TeamTask { destination, _attack: false })
             .unwrap();
-        self.flows.insert(team, FlowField::new(&self.map, destination));
+        self.build_flow(team, destination);
     }
 
     pub fn set_tile(&mut self, position: Vec2, tile: Tile) {
@@ -125,9 +138,44 @@ impl Game {
 
     /// Call after editing `map` directly
     pub fn rebuild_flow_fields(&mut self) {
-        for (team, task) in self.entities.query_mut::<(hecs::Entity, &TeamTask)>() {
-            self.flows.insert(team, FlowField::new(&self.map, task.destination));
+        for (team, destination) in self.tasks() {
+            self.build_flow(team, destination);
         }
+    }
+
+    fn tasks(&mut self) -> Vec<(hecs::Entity, Vec2)> {
+        self.entities.query_mut::<(hecs::Entity, &TeamTask)>()
+            .into_iter()
+            .map(|(team, task)| (team, task.destination))
+            .collect()
+    }
+
+    /// Refreshes one team's field at a time, to spread the cost over ticks
+    fn repath(&mut self) {
+        self.tick += 1;
+        let tasks = self.tasks();
+
+        if tasks.is_empty() || self.tick % (REPATH_TICKS / tasks.len()).max(1) != 0 { return; }
+
+        let (team, destination) = tasks[self.repath_cursor % tasks.len()];
+        self.repath_cursor += 1;
+        self.measure("flow_fields", |g| g.build_flow(team, destination));
+    }
+
+    fn build_flow(&mut self, team: hecs::Entity, destination: Vec2) {
+        let mut load = vec![0; self.map.tiles.get_tile_count()];
+
+        for (pos, vel, member) in self.entities.query_mut::<(&Position, &Velocity, &TeamMember)>() {
+            if member.0 == team && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS {
+                continue;
+            }
+
+            if let Some(i) = self.map.tiles.position_to_index(pos.0) {
+                load[i] += if vel.0.length_squared() < STUCK_SPEED * STUCK_SPEED { STUCK_LOAD } else { 1 };
+            }
+        }
+
+        self.flows.insert(team, FlowField::new(&self.map, destination, &load));
     }
 
     pub fn unset_task(&mut self, team: hecs::Entity) {
