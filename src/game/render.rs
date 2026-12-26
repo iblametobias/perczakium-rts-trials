@@ -1,0 +1,75 @@
+use std::collections::BTreeSet;
+
+use macroquad::{color, math::Vec2, shapes, texture::{self, DrawTextureParams, Image, Texture2D}};
+
+use crate::{camera::Camera, map::{TILE_SIZE, Tile}};
+
+use super::{Collider, Game, Position, PreviousPosition, TeamColor, TeamMember};
+
+const CIRCLE_TEXTURE_SIZE: u16 = 32;
+const SELECTION_COLOR: color::Color = color::GREEN;
+
+impl Game {
+    pub fn render(&self, alpha: f32, camera: &Camera, selected: &BTreeSet<hecs::Entity>) {
+        for (i, &tile) in (&self.map.tiles).into_iter().enumerate() {
+            if tile == Tile::Wall {
+                let p = camera.to_screen_position(self.map.tiles.index_to_position(i));
+                let s = TILE_SIZE * camera.zoom;
+                shapes::draw_rectangle(p.x, p.y, s, s, color::GRAY);
+            }
+        }
+
+        let circle = self.circle.get_or_init(circle_texture);
+
+        // rings go under all units, so they never cover a neighbour
+        for (unit, pos, prev, col) in self.entities
+            .query::<(hecs::Entity, &Position, &PreviousPosition, &Collider)>()
+            .iter()
+        {
+            if !selected.contains(&unit) { continue; }
+
+            let r = col.radius * camera.zoom;
+            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+            draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
+        }
+
+        for (pos, prev, col, team) in self.entities
+            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
+            .iter()
+        {
+            let color = team
+                .and_then(|t| self.entities.get::<&TeamColor>(t.0).ok())
+                .map_or(color::WHITE, |c| c.0);
+
+            let p = camera.to_screen_position(prev.0.lerp(pos.0, alpha));
+
+            draw_disc(circle, p, col.radius * camera.zoom, color);
+        }
+    }
+}
+
+fn draw_disc(circle: &Texture2D, center: Vec2, radius: f32, color: color::Color) {
+    texture::draw_texture_ex(circle, center.x - radius, center.y - radius, color, DrawTextureParams {
+        dest_size: Some(Vec2::splat(2.0 * radius)),
+        ..Default::default()
+    });
+}
+
+/// White antialiased disc, tinted when drawn
+fn circle_texture() -> Texture2D {
+    let size = CIRCLE_TEXTURE_SIZE;
+    let half = size as f32 / 2.0;
+    let mut image = Image::gen_image_color(size, size, color::BLANK);
+
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - half;
+            let dy = y as f32 + 0.5 - half;
+            let alpha = (half - dx.hypot(dy)).clamp(0.0, 1.0);
+
+            image.set_pixel(x as u32, y as u32, color::Color::new(1.0, 1.0, 1.0, alpha));
+        }
+    }
+
+    Texture2D::from_image(&image)
+}
