@@ -4,7 +4,7 @@
 1. [x] Determinism: same initial state, fixed timestep and tick-stamped commands give the same simulation
    1. [x] Route all player input through a `Command` queue stamped with a tick
    2. [x] State hash per tick + test across different thread counts
-   3. [x] Authoritative simulation uses Q32.32 fixed point, exact integer ray traversal, and canonical state hashing
+   3. [x] Authoritative simulation uses Q48.16 fixed point, exact integer ray traversal, and canonical state hashing
    4. [ ] Verify replay digest on different hardware/OS and implement network-stable entity IDs and command ordering
 
 ## Cleanup

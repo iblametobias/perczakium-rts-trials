@@ -1,30 +1,42 @@
-//! Deterministic Q32.32 math. No presentation or floating-point dependencies.
+//! Deterministic Q48.16 math. No presentation or floating-point dependencies.
 use core::{
     fmt,
     ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign},
 };
-use fixed::types::I32F32;
+use fixed::types::I48F16;
 
-pub type SimScalar = I32F32;
+pub type SimScalar = I48F16;
 
 /// Decimal constants are parsed by fixed at compile time, never through a float.
 #[macro_export]
 macro_rules! s {
     ($value:literal) => {
-        $crate::sim_math::SimScalar::lit(stringify!($value))
+        const { $crate::sim_math::SimScalar::lit(stringify!($value)) }
     };
 }
 
 pub const TICKS_PER_SECOND: u32 = 20;
 pub const TICK_DT: SimScalar =
-    SimScalar::from_bits(((1i64 << 32) + TICKS_PER_SECOND as i64 / 2) / TICKS_PER_SECOND as i64);
+    SimScalar::from_bits(((1i64 << 16) + TICKS_PER_SECOND as i64 / 2) / TICKS_PER_SECOND as i64);
 /// Bound on world dimensions and external world coordinates. Two opposite
 /// corners of [-16000,16000]^2 still have representable squared distance.
 pub const WORLD_LIMIT: SimScalar = s!(16000);
 
+/// Native 64-bit division, truncating towards zero.
+#[inline]
+pub fn div(a: SimScalar, b: SimScalar) -> SimScalar {
+    let n = a.to_bits().checked_mul(1 << 16).expect("division overflow");
+    SimScalar::from_bits(n / b.to_bits())
+}
+
 pub fn sqrt(value: SimScalar) -> SimScalar {
     assert!(value >= SimScalar::ZERO, "negative square root");
-    SimScalar::from_bits(((value.to_bits() as u128) << 32).isqrt() as i64)
+    SimScalar::from_bits(
+        (value.to_bits() as u64)
+            .checked_mul(1 << 16)
+            .expect("sqrt overflow")
+            .isqrt() as i64,
+    )
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,21 +67,21 @@ impl SimVec2 {
             && self.y >= -WORLD_LIMIT
             && self.y <= WORLD_LIMIT
     }
-    fn raw_dot(self, b: Self) -> i128 {
-        let x = i128::from(self.x.to_bits()) * i128::from(b.x.to_bits());
-        let y = i128::from(self.y.to_bits()) * i128::from(b.y.to_bits());
-        x.checked_add(y).expect("wide vector dot overflow")
+    fn raw_dot(self, b: Self) -> i64 {
+        let x = self.x.to_bits().checked_mul(b.x.to_bits());
+        let y = self.y.to_bits().checked_mul(b.y.to_bits());
+        x.zip(y)
+            .and_then(|(x, y)| x.checked_add(y))
+            .expect("vector dot overflow")
     }
     pub fn dot(self, b: Self) -> SimScalar {
-        SimScalar::from_bits(i64::try_from(self.raw_dot(b) >> 32).expect("vector dot overflow"))
+        SimScalar::from_bits(self.raw_dot(b) >> 16)
     }
     pub fn length_squared(self) -> SimScalar {
         self.dot(self)
     }
     pub fn length(self) -> SimScalar {
-        SimScalar::from_bits(
-            i64::try_from((self.raw_dot(self) as u128).isqrt()).expect("vector length overflow"),
-        )
+        SimScalar::from_bits((self.raw_dot(self) as u64).isqrt() as i64)
     }
     pub fn distance_squared(self, b: Self) -> SimScalar {
         (self - b).length_squared()
@@ -89,6 +101,10 @@ impl SimVec2 {
     }
     pub fn clamp_length_max(self, max: SimScalar) -> Self {
         assert!(max >= SimScalar::ZERO);
+        // no square root when the vector is clearly short enough
+        if self.length_squared() < max.strict_mul(max) {
+            return self;
+        }
         let l = self.length();
         if l > max { (self / l) * max } else { self }
     }
@@ -181,7 +197,7 @@ impl Mul<SimScalar> for SimVec2 {
 impl Div<SimScalar> for SimVec2 {
     type Output = Self;
     fn div(self, b: SimScalar) -> Self {
-        vec2(self.x.strict_div(b), self.y.strict_div(b))
+        vec2(div(self.x, b), div(self.y, b))
     }
 }
 impl fmt::Display for SimVec2 {
@@ -190,7 +206,7 @@ impl fmt::Display for SimVec2 {
     }
 }
 
-/// Exact dimension ceil; dividing in Q32.32 first can discard a sub-tile bit.
+/// Exact dimension ceil; dividing in Q48.16 first can discard a sub-tile bit.
 pub fn grid_dimensions(size: SimVec2, tile_size: SimScalar) -> TileVec2 {
     assert!(tile_size > s!(0) && size.x > s!(0) && size.y > s!(0));
     let tiles = |v: SimScalar| {
@@ -273,6 +289,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "vector dot overflow")]
     fn overflow_panics() {
-        let _ = SimVec2::splat(s!(50000)).length_squared();
+        let _ = SimVec2::splat(s!(100000)).length_squared();
     }
 }

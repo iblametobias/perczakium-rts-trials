@@ -81,7 +81,7 @@ impl Game {
                         col.radius,
                         mass.0,
                         task.normalize_or_zero(),
-                        thrust.0.strict_div(drag.0),
+                        div(thrust.0, drag.0),
                     );
 
                     let task = task
@@ -108,8 +108,8 @@ impl Game {
         }
 
         let d = delta.length();
-        let n = if d > s!(1e-6) { delta / d } else { SimVec2::X };
-        let wa = b.mass.strict_div(a.mass.strict_add(b.mass));
+        let n = if d > s!(0) { delta / d } else { SimVec2::X };
+        let wa = div(b.mass, a.mass.strict_add(b.mass));
         let pen = min.strict_sub(d);
 
         a.position += n * pen * wa;
@@ -222,8 +222,8 @@ fn avoidance(
 
         let reach = BLOCK_REACH.strict_mul(radius.strict_add(other.radius));
         if dist_sq < reach.strict_mul(reach)
-            && rel_pos.dot(task_dir) > BLOCK_CONE.strict_mul(sqrt(dist_sq))
             && other.velocity.dot(task_dir) < BLOCK_SPEED_FRACTION.strict_mul(max_speed)
+            && rel_pos.dot(task_dir) > BLOCK_CONE.strict_mul(sqrt(dist_sq))
         {
             blockers += 1;
         }
@@ -232,25 +232,26 @@ fn avoidance(
         let rel_speed_sq = rel_vel.length_squared();
 
         let t = if rel_speed_sq > s!(1e-3) {
-            (rel_pos
-                .dot(rel_vel)
-                .checked_neg()
-                .expect("dot negation overflow")
-                .strict_div(rel_speed_sq))
-            .clamp(s!(0.0), AVOID_PREDICTION_TIME)
+            div(-rel_pos.dot(rel_vel), rel_speed_sq).clamp(s!(0.0), AVOID_PREDICTION_TIME)
         } else {
             s!(0.0)
         };
 
         let safe_distance = radius.strict_add(other.radius).strict_add(AVOID_MARGIN);
         let future_offset = rel_pos + rel_vel * t;
+        if future_offset.length_squared() > safe_distance.strict_mul(safe_distance) {
+            return;
+        }
         let future_dist = future_offset.length();
 
         if future_dist < safe_distance {
-            let strength = (s!(1.0).strict_sub(future_dist.strict_div(safe_distance)))
-                .strict_mul(other.mass)
-                .strict_div(mass);
-            sum -= future_offset.normalize_or_zero() * strength;
+            let strength = div(
+                (s!(1.0).strict_sub(div(future_dist, safe_distance))).strict_mul(other.mass),
+                mass,
+            );
+            if future_offset != SimVec2::ZERO {
+                sum -= (future_offset / future_dist) * strength;
+            }
         }
     });
 

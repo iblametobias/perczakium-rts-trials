@@ -24,14 +24,14 @@
 
 ## Simulation architecture
 
-- `sim_math` defines `SimScalar = fixed::types::I32F32`, `SimVec2` and integer `TileVec2`. Decimal constants use `s!` (compile-time fixed-point parsing). Vector operations check overflow and square roots use widened integer arithmetic.
-- `Game::update()` advances exactly one 20 TPS tick with a constant Q32.32 timestep (214748365 raw units). `UpdateManager` only schedules ticks; wall-clock profiling never changes simulation state.
+- `sim_math` defines `SimScalar = fixed::types::I48F16`, `SimVec2` and integer `TileVec2`. Decimal constants use `s!` (compile-time fixed-point parsing). Vector operations check overflow and multiply-add, division and square roots run in 64-bit integers.
+- `Game::update()` advances exactly one 20 TPS tick with a constant Q48.16 timestep (3277 raw units). `UpdateManager` only schedules ticks; wall-clock profiling never changes simulation state.
 - `Renderer` owns textures/team colors. `presentation` converts simulation coordinates to Macroquad and quantizes input once. Interpolation uses converted previous/current positions and never writes back.
 - Map path costs, tile indices, command ticks and entity IDs remain integers. Ray traversal compares integer cross-products, including horizontal and vertical rays, with a fixed y-before-x tie break.
 - Orders are queued for explicit ticks. Collision bodies, flow IDs, team/unit IDs and command recipients are ordered consistently. `state_hash()` encodes raw fixed bits and integer values using little-endian, fixed-width fields; it excludes presentation, profiling and worker readiness.
 
 ### Numeric contract
 
-The supported map dimensions are 8 to 16000 world units per axis; external world coordinates are bounded to ±16000. Q32.32 has a resolution of 2^-32 and scalar range [-2^31, 2^31 - 2^-32]. The squared distance of opposite corners of that coordinate range is 2,048,000,000 (within the scalar range). Integer square roots and checked vector arithmetic avoid intermediate overflow. The documented limits assume built-in mass/radius/thrust and normal simulation APIs; arbitrary ECS mutation or future extreme unit types require another range audit. Input conversion clamps exceptionally remote finite pointer coordinates, rejecting NaN/Inf.
+The supported map dimensions are 8 to 16000 world units per axis; external world coordinates are bounded to ±16000. Q48.16 has a resolution of 2^-16 and scalar range [-2^47, 2^47 - 2^-16]. The squared distance of opposite corners of that coordinate range is 2,048,000,000 (within the scalar range). Integer square roots and checked vector arithmetic avoid intermediate overflow. The documented limits assume built-in mass/radius/thrust and normal simulation APIs; arbitrary ECS mutation or future extreme unit types require another range audit. Input conversion clamps exceptionally remote finite pointer coordinates, rejecting NaN/Inf.
 
 The library is designed for bit-reproducible simulation given identical initial state, IDs, tick-stamped commands in identical order and the same simulation version. Fixed arithmetic cannot by itself guarantee network determinism: serialization, entity allocation, queue synchronization, and cross-platform replay verification remain necessary. `state_hash` is a diagnostic checksum, not a cryptographic proof. The test replay reports a digest covering all 300 tick hashes with `cargo test identical_runs_are_bit_identical -- --nocapture`.

@@ -68,10 +68,18 @@ impl<T: Default + Clone> Grid<T> {
     /// Uses Euclidean division so negative positions work correctly.
     pub fn position_to_tile(&self, position: SimVec2) -> TileVec2 {
         ivec2(
-            i32::try_from(position.x.to_bits().div_euclid(self.tile_size.to_bits()))
-                .expect("tile x overflow"),
-            i32::try_from(position.y.to_bits().div_euclid(self.tile_size.to_bits()))
-                .expect("tile y overflow"),
+            i32::try_from(if (self.tile_size.to_bits() as u64).is_power_of_two() {
+                position.x.to_bits() >> self.tile_size.to_bits().trailing_zeros()
+            } else {
+                position.x.to_bits().div_euclid(self.tile_size.to_bits())
+            })
+            .expect("tile x overflow"),
+            i32::try_from(if (self.tile_size.to_bits() as u64).is_power_of_two() {
+                position.y.to_bits() >> self.tile_size.to_bits().trailing_zeros()
+            } else {
+                position.y.to_bits().div_euclid(self.tile_size.to_bits())
+            })
+            .expect("tile y overflow"),
         )
     }
 

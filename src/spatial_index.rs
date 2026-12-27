@@ -42,9 +42,13 @@ impl<T: SpacialyIndexable> SpacialIndex<T> {
     #[inline]
     #[must_use]
     pub fn position_to_cell(&self, position: SimVec2) -> TileVec2 {
-        (position / self.cell_size)
-            .as_ivec2()
-            .clamp(TileVec2::ZERO, self.dimensions - TileVec2::ONE)
+        assert!((self.cell_size.to_bits() as u64).is_power_of_two());
+        let shift = self.cell_size.to_bits().trailing_zeros();
+        ivec2(
+            (position.x.to_bits() >> shift) as i32,
+            (position.y.to_bits() >> shift) as i32,
+        )
+        .clamp(TileVec2::ZERO, self.dimensions - TileVec2::ONE)
     }
 
     #[inline]
