@@ -144,6 +144,15 @@ impl Game {
             for id in &tasks.queue {
                 id.hash(&mut hash);
             }
+            match tasks.post {
+                Some(post) => {
+                    1u8.hash(&mut hash);
+                    post.order.hash(&mut hash);
+                    hash_vec2(post.position, &mut hash);
+                    (post.phase as u8).hash(&mut hash);
+                }
+                None => 0u8.hash(&mut hash),
+            }
             match self.entities.get::<&TeamMember>(entity) {
                 Ok(team) => {
                     1u8.hash(&mut hash);
@@ -160,6 +169,9 @@ impl Game {
             hash_vec2(order.destination, &mut hash);
             order.arrival_radius.to_bits().hash(&mut hash);
             order._attack.hash(&mut hash);
+            hash_vec2(order.forward, &mut hash);
+            hash_vec2(order.anchor, &mut hash);
+            order.seek_radius.to_bits().hash(&mut hash);
         }
         self.repath_cursor.hash(&mut hash);
         (self.pending.len() as u64).hash(&mut hash);

@@ -2,6 +2,7 @@ use crate::{s, sim_math::*};
 mod command;
 mod determinism;
 mod flow;
+mod formation;
 mod orders;
 mod physics;
 mod render;

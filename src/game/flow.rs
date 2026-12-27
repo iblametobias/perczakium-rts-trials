@@ -100,6 +100,7 @@ pub(super) struct FlowBatch {
 impl Game {
     /// Call after editing `map` directly
     pub fn rebuild_flow_fields(&mut self) {
+        self.reform_blocked();
         let orders: Vec<_> = self.orders.keys().copied().collect();
         for id in orders {
             self.request(id);

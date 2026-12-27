@@ -15,6 +15,10 @@
 | `V` (hold) | Erase walls under the cursor |
 | `Escape`/`Quit` | Exit and print profiler statistics |
 
+## Formations
+
+A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.
+
 ## Defaults
 
 - 4 teams, each with 2500 units.

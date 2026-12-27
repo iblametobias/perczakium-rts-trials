@@ -154,6 +154,63 @@ impl Map {
             .collect()
     }
 
+    /// Whether a circle of `radius` can go straight from `a` to `b`
+    pub fn can_pass(&self, a: SimVec2, b: SimVec2, radius: SimScalar) -> bool {
+        // a hair narrower, so circles touching a wall or the border still pass
+        let side = (b - a).normalize_or_zero().perp() * (radius - s!(0.01)).max(s!(0));
+        self.can_see(a, b) && self.can_see(a + side, b + side) && self.can_see(a - side, b - side)
+    }
+
+    /// `position`, or the centre of the closest open tile if it is not on one
+    pub fn nearest_open(&self, position: SimVec2) -> SimVec2 {
+        if self.is_open(self.tiles.position_to_tile(position)) {
+            return position;
+        }
+
+        let half = SimVec2::splat(TILE_SIZE / s!(2.0));
+        (0..self.tiles.get_tile_count())
+            .filter(|&i| self.tiles[i] == Tile::Open)
+            .map(|i| self.tiles.index_to_position(i) + half)
+            .min_by(|a, b| {
+                a.distance_squared(position)
+                    .cmp(&b.distance_squared(position))
+            })
+            .unwrap_or(position)
+    }
+
+    /// Which tiles can be walked to from `start`, by tile index
+    pub fn reachable(&self, start: TileVec2) -> Vec<bool> {
+        let mut seen = vec![false; self.tiles.get_tile_count()];
+        let mut queue = Vec::new();
+        if let Some(i) = self
+            .tiles
+            .tile_to_index(start)
+            .filter(|_| self.is_open(start))
+        {
+            seen[i] = true;
+            queue.push(start);
+        }
+
+        // breadth first, with the list of visited tiles as the queue
+        let mut head = 0;
+        while let Some(&tile) = queue.get(head) {
+            head += 1;
+            for (d, _) in NEIGHBORS {
+                if !self.can_step(tile, d) {
+                    continue;
+                }
+                if let Some(n) = self.tiles.tile_to_index(tile + d)
+                    && !seen[n]
+                {
+                    seen[n] = true;
+                    queue.push(tile + d);
+                }
+            }
+        }
+
+        seen
+    }
+
     /// Returns the position of a circle after pushing it out of walls
     pub fn collide(&self, mut pos: SimVec2, radius: SimScalar) -> SimVec2 {
         let center = self.tiles.position_to_tile(pos);
@@ -236,17 +293,7 @@ impl FlowField {
         let mut targets: Grid<Option<SimVec2>> = Grid::new(map.tiles.get_size(), TILE_SIZE);
 
         // a goal inside a wall or off the map moves to the closest open tile
-        let mut goal = goal;
-        if !map.is_open(map.tiles.position_to_tile(goal)) {
-            let half = SimVec2::splat(TILE_SIZE / s!(2.0));
-            if let Some(closest) = (0..count)
-                .filter(|&i| map.tiles[i] == Tile::Open)
-                .map(|i| map.tiles.index_to_position(i) + half)
-                .min_by(|a, b| a.distance_squared(goal).cmp(&b.distance_squared(goal)))
-            {
-                goal = closest;
-            }
-        }
+        let goal = map.nearest_open(goal);
 
         let penalty = map.penalties(load, crowd);
         let half = SimVec2::splat(TILE_SIZE / s!(2.0));

@@ -34,6 +34,36 @@ pub struct Tasks {
     pub(super) queue: VecDeque<OrderId>,
     /// The order being steered by. Lags behind while a new field is built
     pub(super) following: Option<OrderId>,
+    /// Where to stand once the last order in the queue is carried out
+    pub(super) post: Option<Post>,
+}
+
+impl Tasks {
+    /// The post, if the unit is on its way to it or standing on it
+    pub(super) fn active_post(&self) -> Option<&Post> {
+        self.post
+            .as_ref()
+            .filter(|post| self.queue.len() == 1 && self.following == Some(post.order))
+    }
+}
+
+/// A unit's slot in the formation of one order
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Post {
+    pub(super) order: OrderId,
+    pub(super) position: SimVec2,
+    pub(super) phase: PostPhase,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PostPhase {
+    /// Steering by the flow field
+    #[default]
+    Travel,
+    /// Heading straight for the post
+    Seek,
+    /// Standing on it
+    Hold,
 }
 
 #[derive(Default, Debug, Clone, Copy)]

@@ -1,10 +1,14 @@
 use crate::{s, sim_math::*};
 
-use crate::spatial_index::{SpacialIndex, SpacialyIndexable};
+use crate::{
+    map::Map,
+    spatial_index::{SpacialIndex, SpacialyIndexable},
+};
 
 use super::{
-    Collider, Game, Mass, Position, PreviousPosition, Resistance, Tasks, Thrust, Velocity,
-    units::TEST_UNIT_COLLIDER,
+    Collider, Game, Mass, OrderId, Position, PreviousPosition, Resistance, Tasks, Thrust, Velocity,
+    orders::Order,
+    units::{Post, PostPhase, TEST_UNIT_COLLIDER},
 };
 
 pub(super) const GRID_CELL_SIZE: SimScalar = s!(8.0);
@@ -27,8 +31,26 @@ const ARRIVAL_RADIUS: SimScalar = s!(128.0);
 
 const AVOID_PRIORITY: SimScalar = s!(3.0);
 const AVOID_PREDICTION_TIME: SimScalar = s!(0.5);
-const AVOID_MARGIN: SimScalar = s!(0.8);
+pub(super) const AVOID_MARGIN: SimScalar = s!(0.8);
 const AVOID_VIEW_RANGE: SimScalar = s!(8.0);
+
+/// Units heading for a post slow down within this distance of it
+const POST_SLOW_RADIUS: SimScalar = s!(16.0);
+/// A unit starts holding this close to its post, and only goes back to it once
+/// pushed further than `POST_LEAVE`
+const POST_ARRIVE: SimScalar = s!(0.5);
+const POST_LEAVE: SimScalar = s!(1.5);
+/// Units of one order, both this close to their posts, avoid each other less
+const POST_NEAR: SimScalar = s!(9.0);
+const POST_NEAR_AVOIDANCE: SimScalar = s!(0.25);
+
+/// The order whose formation the unit is settling into
+fn settling(position: SimVec2, tasks: &Tasks) -> Option<OrderId> {
+    tasks
+        .active_post()
+        .filter(|post| position.distance_squared(post.position) <= POST_NEAR * POST_NEAR)
+        .map(|post| post.order)
+}
 
 impl Game {
     pub(super) fn store_previous_positions(&mut self) {
@@ -43,6 +65,8 @@ impl Game {
     pub(super) fn steer_and_integrate(&mut self, dt: SimScalar) {
         let grid = &self.spacial_grid;
         let flows = &self.flows;
+        let orders = &self.orders;
+        let map = &self.map;
 
         use rayon::prelude::*;
 
@@ -55,23 +79,44 @@ impl Game {
                 &Thrust,
                 &Resistance,
                 &Collider,
-                &Tasks,
+                &mut Tasks,
             )>()
             .into_iter_batched(256)
             .par_bridge()
             .for_each(|batch| {
                 for (this, pos, vel, mass, thrust, drag, col, tasks) in batch {
-                    let task = tasks.following.and_then(|id| flows.get(&id)).map_or(
-                        SimVec2::ZERO,
-                        |flow| {
-                            // no slowing down for a waypoint the unit is about to leave
+                    let group = settling(pos.0, tasks);
+                    if let Some(active) = tasks.active_post().copied()
+                        && let Some(post) = &mut tasks.post
+                    {
+                        post.phase =
+                            next_phase(active, pos.0, col.radius, &orders[&active.order], map);
+                    }
+
+                    let flow = tasks.following.and_then(|id| flows.get(&id));
+                    let post = tasks.active_post();
+                    let task = match post {
+                        Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
+                        Some(post) if post.phase == PostPhase::Seek => {
+                            ((post.position - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1.0))
+                        }
+                        _ => flow.map_or(SimVec2::ZERO, |flow| {
+                            // no slowing down for a waypoint the unit is about to
+                            // leave, and little before turning off to a post
                             let onwards = tasks
                                 .queue
                                 .get(1)
                                 .is_some_and(|next| flows.contains_key(next));
-                            flow.steer(pos.0, if onwards { s!(1.0) } else { ARRIVAL_RADIUS })
-                        },
-                    );
+                            let slow = if onwards {
+                                s!(1.0)
+                            } else if post.is_some() {
+                                POST_SLOW_RADIUS
+                            } else {
+                                ARRIVAL_RADIUS
+                            };
+                            flow.steer(pos.0, slow)
+                        }),
+                    };
 
                     let (avoid, blockers) = avoidance(
                         grid,
@@ -82,6 +127,7 @@ impl Game {
                         mass.0,
                         task.normalize_or_zero(),
                         div(thrust.0, drag.0),
+                        group,
                     );
 
                     let task = task
@@ -196,6 +242,37 @@ impl Game {
     }
 }
 
+/// Hysteresis on both the line to the post and the distance from it
+fn next_phase(
+    post: Post,
+    position: SimVec2,
+    radius: SimScalar,
+    order: &Order,
+    map: &Map,
+) -> PostPhase {
+    let distance = position.distance_squared(post.position);
+    // setting off takes room for the whole unit, giving up only the loss of
+    // sight, so the two don't alternate at a corner
+    let phase = match post.phase {
+        PostPhase::Travel
+            if position.distance_squared(order.anchor)
+                <= order.seek_radius.strict_mul(order.seek_radius)
+                && map.can_pass(position, post.position, radius) =>
+        {
+            PostPhase::Seek
+        }
+        PostPhase::Travel => return PostPhase::Travel,
+        _ if !map.can_see(position, post.position) => return PostPhase::Travel,
+        phase => phase,
+    };
+
+    match phase {
+        PostPhase::Seek if distance <= POST_ARRIVE * POST_ARRIVE => PostPhase::Hold,
+        PostPhase::Hold if distance > POST_LEAVE * POST_LEAVE => PostPhase::Seek,
+        phase => phase,
+    }
+}
+
 fn avoidance(
     grid: &SpacialIndex<Body>,
     this: hecs::Entity,
@@ -205,6 +282,7 @@ fn avoidance(
     mass: SimScalar,
     task_dir: SimVec2,
     max_speed: SimScalar,
+    group: Option<OrderId>,
 ) -> (SimVec2, u32) {
     let mut sum = SimVec2::ZERO;
     let mut blockers = 0u32;
@@ -220,8 +298,12 @@ fn avoidance(
             return;
         }
 
+        // neighbours in the same formation are meant to be close
+        let neighbour = group.is_some() && group == other.group;
+
         let reach = BLOCK_REACH.strict_mul(radius.strict_add(other.radius));
-        if dist_sq < reach.strict_mul(reach)
+        if !neighbour
+            && dist_sq < reach.strict_mul(reach)
             && other.velocity.dot(task_dir) < BLOCK_SPEED_FRACTION.strict_mul(max_speed)
             && rel_pos.dot(task_dir) > BLOCK_CONE.strict_mul(sqrt(dist_sq))
         {
@@ -249,6 +331,11 @@ fn avoidance(
                 (s!(1.0).strict_sub(div(future_dist, safe_distance))).strict_mul(other.mass),
                 mass,
             );
+            let strength = if neighbour {
+                strength.strict_mul(POST_NEAR_AVOIDANCE)
+            } else {
+                strength
+            };
             if future_offset != SimVec2::ZERO {
                 sum -= (future_offset / future_dist) * strength;
             }
@@ -265,6 +352,7 @@ pub struct BodyQuery<'a> {
     pub collider: &'a Collider,
     pub mass: &'a Mass,
     pub entity: hecs::Entity,
+    pub tasks: Option<&'a Tasks>,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +362,8 @@ pub struct Body {
     pub radius: SimScalar,
     pub mass: SimScalar,
     pub entity: hecs::Entity,
+    /// Set while the unit is close to its post in this order's formation
+    pub group: Option<OrderId>,
 }
 
 impl SpacialyIndexable for Body {
@@ -287,6 +377,7 @@ impl SpacialyIndexable for Body {
         radius: s!(0.0),
         mass: s!(0.0),
         entity: hecs::Entity::DANGLING,
+        group: None,
     };
 }
 
@@ -298,6 +389,7 @@ impl<'a> From<BodyQuery<'a>> for Body {
             radius: q.collider.radius,
             mass: q.mass.0,
             entity: q.entity,
+            group: q.tasks.and_then(|tasks| settling(q.position.0, tasks)),
         }
     }
 }

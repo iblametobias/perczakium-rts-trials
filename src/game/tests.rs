@@ -11,8 +11,10 @@ use std::{
 use crate::map::{TILE_SIZE, Tile};
 
 use super::{
-    APPLY_DELAY, Command, Game, Position, Tasks, TeamMember, Velocity,
+    APPLY_DELAY, Command, Game, Mass, Position, Tasks, TeamMember, Velocity,
     flow::{FlowBatch, MAX_BATCH},
+    physics::AVOID_MARGIN,
+    units::{Post, PostPhase},
 };
 
 fn one_unit(map_size: SimVec2, start: SimVec2) -> (Game, hecs::Entity, hecs::Entity) {
@@ -347,7 +349,7 @@ fn replay_digest(hashes: &[u64]) -> u64 {
 }
 
 /// Recorded on x86_64 Linux. Update it only when a change is meant to alter the simulation.
-const REPLAY_DIGEST: u64 = 0x8acc_3454_da39_22b5;
+const REPLAY_DIGEST: u64 = 0x8438_303d_624f_7d81;
 
 /// Every architecture, OS and build profile has to reproduce the same replay.
 /// The per-tick hashes are written out so two machines can be diffed.
@@ -464,4 +466,268 @@ fn wall_collision_preserves_tangential_velocity() {
     assert!((p.x - s!(78.4)).abs() <= SimScalar::from_bits(2));
     assert_eq!(p.y, s!(40));
     assert_eq!(v, SimVec2::from_ints(0, 3));
+}
+
+fn post(game: &Game, unit: hecs::Entity) -> Option<Post> {
+    game.entities.get::<&Tasks>(unit).unwrap().post
+}
+
+fn holding(game: &Game, units: &[hecs::Entity]) -> usize {
+    units
+        .iter()
+        .filter(|&&unit| post(game, unit).is_some_and(|p| p.phase == PostPhase::Hold))
+        .count()
+}
+
+fn run(game: &mut Game, ticks: usize) {
+    for _ in 0..ticks {
+        game.update();
+    }
+}
+
+/// Posts clear of walls, inside the map, apart from each other and in sight of
+/// the point the formation is built on
+fn assert_valid_posts(game: &Game, units: &[hecs::Entity], anchor: SimVec2) {
+    let radius = s!(1.6);
+    let posts: Vec<_> = units
+        .iter()
+        .map(|&unit| post(game, unit).expect("post").position)
+        .collect();
+    for (i, &p) in posts.iter().enumerate() {
+        assert_eq!(game.map.collide(p, radius), p, "{p} overlaps a wall");
+        assert!(p.x >= radius && p.y >= radius, "{p} outside the map");
+        assert!(p.x <= game.map_border.x - radius && p.y <= game.map_border.y - radius);
+        assert!(game.map.can_see(anchor, p), "{p} is out of sight");
+        for &q in &posts[..i] {
+            let min = radius + radius + AVOID_MARGIN;
+            assert!(p.distance(q) > min, "{p} and {q} are too close");
+        }
+    }
+}
+
+#[test]
+fn slots_are_open_apart_and_in_sight() {
+    // open ground, beside a wall, inside a wall, in a map corner and a corridor
+    for destination in [(500, 180), (306, 180), (324, 180), (636, 4), (500, 340)] {
+        let mut game = Game::new(SimVec2::from_ints(640, 360));
+        game.map.fill_rect(
+            SimVec2::from_ints(320, 40),
+            SimVec2::from_ints(328, 320),
+            Tile::Wall,
+        );
+        game.map.fill_rect(
+            SimVec2::from_ints(360, 320),
+            SimVec2::from_ints(640, 328),
+            Tile::Wall,
+        );
+        let team = game.spawn_team();
+        let units = block(&mut game, team, SimVec2::from_ints(40, 40), 200);
+        let destination = SimVec2::from_ints(destination.0, destination.1);
+        game.order(units.iter().copied(), destination, false);
+
+        let anchor = game.orders[&0].anchor;
+        assert_valid_posts(&game, &units, anchor);
+    }
+}
+
+#[test]
+fn unreachable_tiles_get_no_slot() {
+    let mut game = Game::new(SimVec2::from_ints(320, 320));
+    // a sealed room with space for far fewer units than are sent
+    let room = (SimVec2::from_ints(200, 200), SimVec2::from_ints(240, 240));
+    for (min, max) in [
+        ((192, 192), (248, 200)),
+        ((192, 240), (248, 248)),
+        ((192, 200), (200, 240)),
+        ((240, 200), (248, 240)),
+    ] {
+        game.map.fill_rect(
+            SimVec2::from_ints(min.0, min.1),
+            SimVec2::from_ints(max.0, max.1),
+            Tile::Wall,
+        );
+    }
+    let team = game.spawn_team();
+    let units = block(&mut game, team, SimVec2::from_ints(40, 40), 200);
+    game.order(units.iter().copied(), SimVec2::from_ints(220, 220), false);
+
+    let posted: Vec<_> = units
+        .iter()
+        .copied()
+        .filter(|&unit| post(&game, unit).is_some())
+        .collect();
+    assert!(!posted.is_empty() && posted.len() < units.len());
+    for &unit in &posted {
+        let p = post(&game, unit).unwrap().position;
+        assert!(p.x > room.0.x && p.y > room.0.y && p.x < room.1.x && p.y < room.1.y);
+    }
+}
+
+#[test]
+fn units_keep_their_places_by_rank() {
+    let mut game = Game::new(SimVec2::from_ints(320, 320));
+    let team = game.spawn_team();
+    let units = block(&mut game, team, SimVec2::from_ints(40, 154), 16);
+    // straight ahead of the centroid, so the ranks are the columns of the block
+    game.order(units.iter().copied(), SimVec2::from_ints(246, 160), false);
+
+    for &a in &units {
+        for &b in &units {
+            let (pa, pb) = (position(&game, a), position(&game, b));
+            let (qa, qb) = (
+                post(&game, a).unwrap().position,
+                post(&game, b).unwrap().position,
+            );
+            if pa.x > pb.x {
+                assert!(qa.x >= qb.x);
+            }
+            if pa.x == pb.x && pa.y > pb.y {
+                assert!(qa.y > qb.y && qa.x == qb.x);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_last_order_forms_up_and_new_orders_clear_the_post() {
+    let (mut game, _, unit) = one_unit(SimVec2::from_ints(320, 320), SimVec2::from_ints(40, 40));
+    let (first, second) = (SimVec2::from_ints(200, 40), SimVec2::from_ints(200, 200));
+    game.order([unit], first, false);
+    assert_eq!(post(&game, unit).unwrap().position, first);
+    game.order([unit], second, true);
+    assert_eq!(post(&game, unit).unwrap().position, second);
+    assert_eq!(post(&game, unit).unwrap().order, 1);
+
+    run(&mut game, 20);
+    // still on the way to the waypoint
+    assert_eq!(post(&game, unit).unwrap().phase, PostPhase::Travel);
+
+    game.order([unit], first, false);
+    assert_eq!(post(&game, unit).unwrap().position, first);
+    game.clear_orders([unit]);
+    assert!(post(&game, unit).is_none());
+}
+
+/// A formation of 100 units that has had time to settle
+fn formed() -> (Game, Vec<hecs::Entity>) {
+    let mut game = Game::new(SimVec2::from_ints(640, 360));
+    let team = game.spawn_team();
+    let units = block(&mut game, team, SimVec2::from_ints(100, 160), 100);
+    game.order(units.iter().copied(), SimVec2::from_ints(400, 180), false);
+    run(&mut game, 600);
+    (game, units)
+}
+
+#[test]
+fn units_settle_on_their_posts_without_jitter() {
+    let (mut game, units) = formed();
+    assert_eq!(holding(&game, &units), units.len());
+
+    let before: Vec<_> = units.iter().map(|&u| position(&game, u)).collect();
+    for _ in 0..100 {
+        game.update();
+        assert_eq!(holding(&game, &units), units.len());
+    }
+    for (&unit, &was) in units.iter().zip(&before) {
+        assert!(position(&game, unit).distance(was) < s!(0.1));
+        assert_eq!(game.entities.get::<&Mass>(unit).unwrap().0, s!(1));
+    }
+}
+
+#[test]
+fn a_pushed_unit_returns_to_its_post() {
+    let (mut game, units) = formed();
+    let unit = units[0];
+    let target = post(&game, unit).unwrap().position;
+    game.entities.get::<&mut Position>(unit).unwrap().0 = SimVec2::from_ints(520, 60);
+
+    run(&mut game, 400);
+
+    assert_eq!(post(&game, unit).unwrap().position, target);
+    assert!(position(&game, unit).distance(target) <= s!(1.5));
+    assert_eq!(holding(&game, &units), units.len());
+}
+
+#[test]
+fn a_unit_pushed_behind_a_wall_returns_by_the_flow_field() {
+    let (mut game, units) = formed();
+    let unit = units[0];
+    let target = post(&game, unit).unwrap().position;
+    game.map.fill_rect(
+        SimVec2::from_ints(320, 120),
+        SimVec2::from_ints(328, 240),
+        Tile::Wall,
+    );
+    game.rebuild_flow_fields();
+    game.entities.get::<&mut Position>(unit).unwrap().0 = SimVec2::from_ints(290, 180);
+
+    game.update();
+    assert_eq!(post(&game, unit).unwrap().phase, PostPhase::Travel);
+    run(&mut game, 600);
+
+    assert_eq!(post(&game, unit).unwrap().position, target);
+    assert!(position(&game, unit).distance(target) <= s!(1.5));
+}
+
+#[test]
+fn a_wall_built_over_a_post_forms_the_order_up_again() {
+    let (mut game, units) = formed();
+    let covered = post(&game, units[0]).unwrap().position;
+    game.set_tile(covered, Tile::Wall);
+    run(&mut game, 600);
+
+    let anchor = game.orders[&0].anchor;
+    assert_valid_posts(&game, &units, anchor);
+    assert!(holding(&game, &units) >= units.len() * 95 / 100);
+}
+
+/// Two crossing formations, one of which gets scattered, as hashes per tick
+fn formation_run() -> Vec<u64> {
+    let mut game = Game::new(SimVec2::from_ints(640, 360));
+    let teams = [(100, 160, 500), (500, 160, 100)].map(|(x, y, goal)| {
+        let team = game.spawn_team();
+        let units = block(&mut game, team, SimVec2::from_ints(x, y), 100);
+        game.order(units.iter().copied(), SimVec2::from_ints(goal, 180), false);
+        units
+    });
+
+    (0..500)
+        .map(|tick| {
+            if tick == 350 {
+                for &unit in teams[0].iter().step_by(7) {
+                    game.entities.get::<&mut Position>(unit).unwrap().0 =
+                        SimVec2::from_ints(320, 20);
+                }
+            }
+            game.update();
+            game.state_hash()
+        })
+        .collect()
+}
+
+#[test]
+fn formations_are_deterministic() {
+    let on = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(formation_run)
+    };
+    assert_eq!(on(1), on(4));
+}
+
+#[test]
+fn state_hash_covers_posts() {
+    let (mut game, _, unit) = one_unit(SimVec2::from_ints(320, 320), SimVec2::from_ints(40, 40));
+    game.order([unit], SimVec2::from_ints(200, 40), false);
+    let before = game.state_hash();
+    game.entities
+        .get::<&mut Tasks>(unit)
+        .unwrap()
+        .post
+        .as_mut()
+        .unwrap()
+        .position += SimVec2::X;
+    assert_ne!(before, game.state_hash());
 }

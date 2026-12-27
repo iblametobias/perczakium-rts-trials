@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 
 use crate::map::TILE_SIZE;
 
-use super::{Collider, Game, Position, Tasks, TeamMember};
+use super::{
+    Collider, Game, Position, Tasks, TeamMember, formation,
+    units::{Post, PostPhase},
+};
 
 /// A unit has arrived within this times the square root of the group size
 const ARRIVAL_PACKING: SimScalar = s!(2.5);
@@ -15,6 +18,12 @@ pub(super) struct Order {
     pub(super) destination: SimVec2,
     pub(super) arrival_radius: SimScalar,
     pub(super) _attack: bool,
+    /// The direction the formation faces
+    pub(super) forward: SimVec2,
+    /// The formation is built around this point
+    pub(super) anchor: SimVec2,
+    /// Units this close to the anchor may head straight for their posts
+    pub(super) seek_radius: SimScalar,
 }
 
 impl Game {
@@ -31,7 +40,10 @@ impl Game {
         );
         let units: BTreeSet<_> = units
             .into_iter()
-            .filter(|&unit| self.entities.satisfies::<&Tasks>(unit))
+            .filter(|&unit| {
+                self.entities
+                    .satisfies::<(&Tasks, &Position, &Collider)>(unit)
+            })
             .collect();
 
         if units.is_empty() {
@@ -44,12 +56,33 @@ impl Game {
         let arrival_radius = (ARRIVAL_PACKING
             .strict_mul(sqrt(SimScalar::strict_from_num(units.len()))))
         .max(TILE_SIZE);
+
+        // face the way the group as a whole is going
+        let (mut x, mut y) = (0i64, 0i64);
+        for &unit in &units {
+            let pos = self.entities.query_one_mut::<&Position>(unit).unwrap().0;
+            x += pos.x.to_bits();
+            y += pos.y.to_bits();
+        }
+        let count = units.len() as i64;
+        let centroid = vec2(
+            SimScalar::from_bits(x / count),
+            SimScalar::from_bits(y / count),
+        );
+        let mut forward = (destination - centroid).normalize_or_zero();
+        if forward == SimVec2::ZERO {
+            forward = SimVec2::X;
+        }
+
         self.orders.insert(
             id,
             Order {
                 destination,
                 arrival_radius,
                 _attack: false,
+                forward,
+                anchor: destination,
+                seek_radius: arrival_radius,
             },
         );
         self.pending.push_back(id);
@@ -60,6 +93,86 @@ impl Game {
                 tasks.queue.clear();
             }
             tasks.queue.push_back(id);
+            tasks.post = None;
+        }
+        self.form_up(id);
+    }
+
+    /// Gives a post to every unit whose last order is `id`
+    fn form_up(&mut self, id: OrderId) {
+        let mut units = Vec::new();
+        let mut radius = s!(0);
+        for (unit, pos, col, tasks) in self
+            .entities
+            .query_mut::<(hecs::Entity, &Position, &Collider, &mut Tasks)>()
+        {
+            if tasks.queue.back() == Some(&id) {
+                tasks.post = None;
+                radius = radius.max(col.radius);
+                units.push((unit, pos.0));
+            }
+        }
+        if units.is_empty() {
+            return;
+        }
+
+        let order = self.orders.get_mut(&id).expect("queued order");
+        let anchor = formation::anchor(&self.map, self.map_border, order.destination, radius);
+        let ranks = formation::ranks(
+            &self.map,
+            self.map_border,
+            anchor,
+            order.forward,
+            radius,
+            units.len(),
+        );
+
+        // every post has to be within reach of the switch to seeking it
+        let furthest = ranks
+            .iter()
+            .flatten()
+            .map(|&p| p.distance(anchor))
+            .max()
+            .unwrap_or_default();
+        order.anchor = anchor;
+        order.seek_radius = order
+            .arrival_radius
+            .max(furthest + formation::spacing(radius) * s!(2));
+
+        for (unit, position) in formation::assign(&ranks, units, order.forward) {
+            let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
+            tasks.post = Some(Post {
+                order: id,
+                position,
+                phase: PostPhase::Travel,
+            });
+        }
+    }
+
+    /// Forms orders up again if a wall now covers or hides one of their posts
+    pub(super) fn reform_blocked(&mut self) {
+        let mut blocked = BTreeSet::new();
+        for (col, tasks) in self.entities.query_mut::<(&Collider, &Tasks)>() {
+            let Some(post) = tasks.post else {
+                continue;
+            };
+            // swept orders cannot leave posts behind, but don't rely on it
+            let Some(order) = self.orders.get(&post.order) else {
+                continue;
+            };
+            if !formation::is_valid_slot(
+                &self.map,
+                self.map_border,
+                order.anchor,
+                post.position,
+                col.radius,
+            ) {
+                blocked.insert(post.order);
+            }
+        }
+
+        for id in blocked {
+            self.form_up(id);
         }
     }
 
