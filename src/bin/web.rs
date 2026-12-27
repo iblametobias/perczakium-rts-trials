@@ -31,7 +31,7 @@ const INDEX_HTML: &str = r###"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RTS Simulation</title>
 <style>
 :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #10161c; color: #e7edf3; }
@@ -64,6 +64,37 @@ canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: 
 kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-radius: 3px; padding: 1px 4px; font: inherit; }
 #connection { color: #fca5a5; }
 @media (max-width: 900px) { .top-dock { min-height: 58px; } .sim-stat { flex: 0 0 108px; padding-inline: 8px; } .sim-stat strong { font-size: 15px; } .bottom-dock { min-height: 62px; gap: 7px; } }
+body { position: relative; height: 100vh; height: 100dvh; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+#toolbar, #float, .touch-extra, .touch-help, #menu { display: none; }
+body.touch button { min-height: 44px; min-width: 44px; }
+body.touch button:hover:not(.active) { background: #222e39; }
+body.touch #toolbar { display: flex; }
+body.touch #float { position: absolute; z-index: 3; top: 8px; right: max(8px, env(safe-area-inset-right)); display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+body.touch .touch-extra, body.touch .touch-help { display: inline-block; }
+body.touch .mouse-help { display: none; }
+body.touch #help { padding-right: 56px; }
+#toolbar { z-index: 4; flex: none; gap: 5px; padding: 6px max(6px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); background: #171f28; border-top: 1px solid #2b3743; }
+#toolbar button { flex: 1 1 0; min-width: 0; min-height: 44px; padding-inline: 2px; }
+@media (max-width: 700px), (max-height: 500px) {
+  .top-dock { min-height: 0; padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) 4px max(4px, env(safe-area-inset-left)); }
+  .sim-stat { flex: 1 1 0; min-width: 0; padding: 0 6px; gap: 0; overflow: hidden; }
+  .sim-stat:first-child, .sim-stat:last-child { display: none; }
+  .sim-stat:nth-child(5) { border-right: 0; }
+  .sim-stat strong { font-size: 13px; }
+  .sim-stat span { font-size: 8px; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; }
+  #toolbar { display: flex; }
+  body:not(.touch) #toolbar [data-tool] { display: none; }
+  #menu { display: block; }
+  .bottom-dock { display: none; position: absolute; left: 0; right: 0; bottom: calc(57px + env(safe-area-inset-bottom)); max-height: 60%; overflow-y: auto; flex-direction: column; align-items: stretch; padding: 10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left)); }
+  .bottom-dock.open { display: flex; }
+  .control-group { flex-wrap: wrap; }
+  .group-label { flex-basis: 100%; }
+  .dock-divider { display: none; }
+  #selection-count { margin-left: 0; }
+  #show-help { align-self: flex-start; }
+  .touch-extra { display: inline-block; }
+}
 </style>
 </head>
 <body>
@@ -77,12 +108,28 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
 </header>
 <main>
   <canvas id="view"></canvas>
+  <div id="float">
+    <button type="button" data-mod="add" data-for="select">Add</button>
+    <button type="button" data-mod="remove" data-for="select">Remove</button>
+    <button type="button" data-mod="queue" data-for="move">Queue</button>
+    <button type="button" id="stop-float">Stop</button>
+    <button type="button" id="fit">Fit</button>
+  </div>
   <div id="help">
     <button id="close-help" type="button" aria-label="Close controls hint" title="Close">×</button>
-    <kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>F1</kbd> cycles team targets. Left-drag selects, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click orders the selection or the whole team. Hold <kbd>Shift</kbd> for queued orders. Hold <kbd>B</kbd> and drag to build walls, <kbd>V</kbd> to erase. Middle-drag pans, wheel zooms.
+    <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit or drag a box. <b>Move</b>: tap to order the selection, or the whole team. <b>Wall</b> and <b>Erase</b>: tap or drag to edit.</span>
+    <span class="mouse-help"><kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>F1</kbd> cycles team targets. Left-drag selects, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click orders the selection or the whole team. Hold <kbd>Shift</kbd> for queued orders. Hold <kbd>B</kbd> and drag to build walls, <kbd>V</kbd> to erase. Middle-drag pans, wheel zooms.</span>
     <span id="connection"></span>
   </div>
 </main>
+<nav id="toolbar" aria-label="Touch tools">
+  <button type="button" data-tool="pan">Pan</button>
+  <button type="button" data-tool="select" class="active">Select</button>
+  <button type="button" data-tool="move">Move</button>
+  <button type="button" data-tool="wall">Wall</button>
+  <button type="button" data-tool="erase">Erase</button>
+  <button type="button" id="menu" aria-expanded="false">Menu</button>
+</nav>
 <footer class="bottom-dock" aria-label="Game controls">
   <section class="control-group" aria-label="Team commands">
     <span class="group-label">COMMAND</span>
@@ -92,6 +139,7 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
     <button data-team="2">3 Purple</button>
     <button data-team="3">4 White</button>
     <button id="clear">Stop (E)</button>
+    <button id="cycle" class="touch-extra">Next targets</button>
   </section>
   <div class="dock-divider"></div>
   <section class="control-group" aria-label="Unit count">
@@ -132,7 +180,17 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
   let panStart = null;
   let editMode = null;
   let lastEditedTile = '';
+  let tool = 'select';
+  let modifier = null;
+  let gesture = null;
+  const touches = new Map();
+  const TAP_SLOP = 10;
+  const dock = document.querySelector('.bottom-dock');
+  const menuButton = document.getElementById('menu');
 
+  function pixelRatio() {
+    return Math.min(window.devicePixelRatio || 1, 2);
+  }
   function metrics() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     const worldWidth = snapshot?.worldWidth ?? 1920;
@@ -146,7 +204,7 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
     return { x: (x - m.tx) / m.scale, y: (y - m.ty) / m.scale };
   }
   function resize() {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio();
     const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
     const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (canvas.width !== width || canvas.height !== height) {
@@ -156,7 +214,7 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
   }
   function render() {
     resize();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#0c1116';
     ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
@@ -174,20 +232,25 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
           ctx.fillRect(x, y, TILE, TILE);
         }
       }
-      for (const unit of snapshot.units) {
-        const [id, team, x, y] = unit;
-        ctx.beginPath();
-        ctx.arc(x, y, 1.65, 0, Math.PI * 2);
-        ctx.fillStyle = COLORS[team];
-        ctx.fill();
+      const radius = Math.max(1.65, 0.9 / m.scale);
+      const teamPaths = COLORS.map(() => new Path2D());
+      const rings = new Path2D();
+      const ringRadius = radius + 1.85;
+      for (const [id, team, x, y] of snapshot.units) {
+        teamPaths[team].moveTo(x + radius, y);
+        teamPaths[team].arc(x, y, radius, 0, Math.PI * 2);
         if (selected.has(id)) {
-          ctx.beginPath();
-          ctx.arc(x, y, 3.5, 0, Math.PI * 2);
-          ctx.strokeStyle = '#a3ffb0';
-          ctx.lineWidth = Math.max(0.7, 1.2 / m.scale);
-          ctx.stroke();
+          rings.moveTo(x + ringRadius, y);
+          rings.arc(x, y, ringRadius, 0, Math.PI * 2);
         }
       }
+      teamPaths.forEach((path, team) => {
+        ctx.fillStyle = COLORS[team];
+        ctx.fill(path);
+      });
+      ctx.strokeStyle = '#a3ffb0';
+      ctx.lineWidth = Math.max(0.7, Math.min(2, 1.2 / m.scale));
+      ctx.stroke(rings);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (dragStart) {
         const x = Math.min(dragStart.x, dragStart.currentX);
@@ -235,13 +298,18 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
   function chooseTeam(team) {
     if (activeTeam !== team) selected.clear();
     activeTeam = team;
+    menuButton.textContent = ['Observe', 'Red', 'Blue', 'Purple', 'White'][team + 1];
+    menuButton.style.borderColor = team < 0 ? '' : COLORS[team];
     for (const button of document.querySelectorAll('[data-team]')) {
       button.classList.toggle('active', Number(button.dataset.team) === team);
     }
     updateSelectionCount();
   }
   document.querySelectorAll('[data-team]').forEach(button => {
-    button.addEventListener('click', () => chooseTeam(Number(button.dataset.team)));
+    button.addEventListener('click', () => {
+      chooseTeam(Number(button.dataset.team));
+      openMenu(false);
+    });
   });
   function updateScenarioButtons() {
     for (const button of document.querySelectorAll('[data-units]')) {
@@ -295,27 +363,176 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
   document.getElementById('show-help').addEventListener('click', () => {
     document.getElementById('help').hidden = false;
   });
-  document.getElementById('clear').addEventListener('click', () => {
+  function report(error) {
+    connection.textContent = ` · ${error.message}`;
+  }
+  function stopUnits() {
     if (activeTeam < 0) return;
-    post('/api/clear', { team: activeTeam, units: [...selected] }).catch(error => connection.textContent = ` · ${error.message}`);
+    post('/api/clear', { team: activeTeam, units: [...selected] }).catch(report);
+  }
+  function cycleTargets() {
+    post('/api/cycle', {}).catch(report);
+  }
+  function orderAt(point, append) {
+    if (activeTeam < 0) return;
+    const world = worldAt(point.x, point.y);
+    post('/api/order', { team: activeTeam, x: world.x, y: world.y, append, units: [...selected] }).catch(report);
+  }
+  function zoomAt(point, factor) {
+    const before = worldAt(point.x, point.y);
+    zoom = Math.max(0.2, Math.min(12, zoom * factor));
+    const worldWidth = snapshot?.worldWidth ?? 1920;
+    const worldHeight = snapshot?.worldHeight ?? 1080;
+    const scale = Math.min(canvas.clientWidth / worldWidth, canvas.clientHeight / worldHeight) * zoom;
+    panX = point.x - before.x * scale - (canvas.clientWidth - worldWidth * scale) / 2;
+    panY = point.y - before.y * scale - (canvas.clientHeight - worldHeight * scale) / 2;
+  }
+  function fitView() {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+  function openMenu(open) {
+    dock.classList.toggle('open', open);
+    menuButton.setAttribute('aria-expanded', String(open));
+  }
+  function updateTouchControls() {
+    for (const button of document.querySelectorAll('[data-tool]')) {
+      button.classList.toggle('active', button.dataset.tool === tool);
+    }
+    for (const button of document.querySelectorAll('[data-mod]')) {
+      button.hidden = button.dataset.for !== tool;
+      button.classList.toggle('active', button.dataset.mod === modifier);
+    }
+  }
+  function enableTouch() {
+    document.body.classList.add('touch');
+  }
+  document.querySelectorAll('[data-tool]').forEach(button => {
+    button.addEventListener('click', () => {
+      tool = button.dataset.tool;
+      modifier = null;
+      openMenu(false);
+      updateTouchControls();
+    });
   });
+  document.querySelectorAll('[data-mod]').forEach(button => {
+    button.addEventListener('click', () => {
+      modifier = modifier === button.dataset.mod ? null : button.dataset.mod;
+      updateTouchControls();
+    });
+  });
+  menuButton.addEventListener('click', () => openMenu(!dock.classList.contains('open')));
+  document.getElementById('clear').addEventListener('click', stopUnits);
+  document.getElementById('stop-float').addEventListener('click', stopUnits);
+  document.getElementById('cycle').addEventListener('click', cycleTargets);
+  document.getElementById('fit').addEventListener('click', fitView);
+  window.matchMedia('(orientation: portrait)').addEventListener('change', fitView);
+  if (window.matchMedia('(pointer: coarse)').matches) enableTouch();
+  chooseTeam(activeTeam);
+  updateTouchControls();
   function pointerPosition(event) {
     const rect = canvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
-  function editTile(point) {
+  function editTile(point, mode = editMode) {
     const world = worldAt(point.x, point.y);
     const tx = Math.floor(world.x / TILE), ty = Math.floor(world.y / TILE);
     if (!snapshot || tx < 0 || ty < 0 || tx >= snapshot.width || ty >= snapshot.height) return;
     const key = `${tx},${ty}`;
     if (key === lastEditedTile) return;
     lastEditedTile = key;
-    post('/api/tile', { x: world.x, y: world.y, wall: editMode === 'wall' })
-      .catch(error => connection.textContent = ` · ${error.message}`);
+    post('/api/tile', { x: world.x, y: world.y, wall: mode === 'wall' }).catch(report);
+  }
+  // Observers have nothing to select or order, so those tools pan instead.
+  function touchTool() {
+    return activeTeam < 0 && (tool === 'select' || tool === 'move') ? 'pan' : tool;
+  }
+  function boxFrom(point) {
+    return { ...point, currentX: point.x, currentY: point.y,
+      shift: modifier === 'add', ctrl: modifier === 'remove', pickRadius: 24 };
+  }
+  // At phone zoom a tile is only a pixel or two wide, so fill in the tiles a swipe jumps over.
+  function paintLine(from, to, mode) {
+    const step = TILE * metrics().scale / 2;
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / step));
+    for (let i = 0; i <= steps; i++) {
+      editTile({ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }, mode);
+    }
+  }
+  function pinchState() {
+    const [a, b] = [...touches.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+  }
+  function touchDown(event, point) {
+    enableTouch();
+    openMenu(false);
+    canvas.setPointerCapture(event.pointerId);
+    touches.set(event.pointerId, point);
+    if (touches.size === 1) {
+      gesture = { type: 'one', id: event.pointerId, start: point, last: point, moved: false };
+    } else if (touches.size === 2) {
+      // A second finger turns the gesture into a pinch, so nothing gets selected or ordered.
+      dragStart = null;
+      lastEditedTile = '';
+      gesture = { type: 'pinch', ...pinchState() };
+    }
+  }
+  function touchMove(event, point) {
+    if (!touches.has(event.pointerId)) return;
+    touches.set(event.pointerId, point);
+    if (gesture?.type === 'pinch' && touches.size >= 2) {
+      const next = pinchState();
+      zoomAt(gesture, next.distance / gesture.distance);
+      panX += next.x - gesture.x;
+      panY += next.y - gesture.y;
+      Object.assign(gesture, next);
+      return;
+    }
+    if (gesture?.type !== 'one' || gesture.id !== event.pointerId) return;
+    const current = touchTool();
+    if (!gesture.moved) {
+      if (Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) < TAP_SLOP) return;
+      gesture.moved = true;
+      if (current === 'select') dragStart = boxFrom(gesture.start);
+    }
+    if (current === 'pan') {
+      panX += point.x - gesture.last.x;
+      panY += point.y - gesture.last.y;
+    } else if (current === 'wall' || current === 'erase') {
+      paintLine(gesture.last, point, current);
+    } else if (dragStart) {
+      dragStart.currentX = point.x;
+      dragStart.currentY = point.y;
+    }
+    gesture.last = point;
+  }
+  function touchUp(event, point) {
+    if (!touches.delete(event.pointerId)) return;
+    if (gesture?.type === 'one' && gesture.id === event.pointerId) {
+      const current = touchTool();
+      if (current === 'select') {
+        if (!gesture.moved) dragStart = boxFrom(point);
+        finishSelection(point);
+      } else if (!gesture.moved && current === 'move') {
+        orderAt(point, modifier === 'queue');
+      } else if (!gesture.moved && (current === 'wall' || current === 'erase')) {
+        lastEditedTile = '';
+        editTile(point, current);
+      }
+      lastEditedTile = '';
+    }
+    gesture = touches.size ? { type: 'done' } : null;
   }
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('pointerdown', event => {
     const point = pointerPosition(event);
+    if (event.pointerType !== 'mouse') {
+      event.preventDefault();
+      touchDown(event, point);
+      return;
+    }
+    openMenu(false);
     if (event.button === 1) {
       panStart = { x: point.x, y: point.y, panX, panY };
       canvas.setPointerCapture(event.pointerId);
@@ -332,14 +549,11 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
       dragStart = { ...point, currentX: point.x, currentY: point.y, shift: event.shiftKey, ctrl: event.ctrlKey };
       canvas.setPointerCapture(event.pointerId);
     }
-    if (event.button === 2 && activeTeam >= 0) {
-      const world = worldAt(point.x, point.y);
-      post('/api/order', { team: activeTeam, x: world.x, y: world.y, append: event.shiftKey, units: [...selected] })
-        .catch(error => connection.textContent = ` · ${error.message}`);
-    }
+    if (event.button === 2) orderAt(point, event.shiftKey);
   });
   canvas.addEventListener('pointermove', event => {
     const point = pointerPosition(event);
+    if (event.pointerType !== 'mouse') return touchMove(event, point);
     if (panStart) {
       panX = panStart.panX + point.x - panStart.x;
       panY = panStart.panY + point.y - panStart.y;
@@ -365,7 +579,7 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
       for (const id of hits) start.ctrl ? selected.delete(id) : selected.add(id);
       updateSelectionCount();
     } else {
-      let hit = null, best = 11 * 11;
+      let hit = null, best = (start.pickRadius ?? 11) ** 2;
       for (const unit of snapshot.units) {
         if (unit[1] !== activeTeam) continue;
         const sx = unit[2] * metrics().scale + metrics().tx;
@@ -380,21 +594,20 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
   }
   canvas.addEventListener('pointerup', event => {
     const point = pointerPosition(event);
+    if (event.pointerType !== 'mouse') return touchUp(event, point);
     if (event.button === 1) panStart = null;
     if (event.button === 0 && dragStart) finishSelection(point);
     if (event.button === 0) lastEditedTile = '';
   });
-  canvas.addEventListener('pointercancel', () => { dragStart = null; panStart = null; });
+  canvas.addEventListener('pointercancel', event => {
+    touches.delete(event.pointerId);
+    gesture = touches.size ? { type: 'done' } : null;
+    dragStart = null;
+    panStart = null;
+  });
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
-    const point = pointerPosition(event);
-    const before = worldAt(point.x, point.y);
-    zoom = Math.max(0.2, Math.min(12, zoom * Math.exp(-event.deltaY * 0.001)));
-    const worldWidth = snapshot?.worldWidth ?? 1920;
-    const worldHeight = snapshot?.worldHeight ?? 1080;
-    const scale = Math.min(canvas.clientWidth / worldWidth, canvas.clientHeight / worldHeight) * zoom;
-    panX = point.x - before.x * scale - (canvas.clientWidth - worldWidth * scale) / 2;
-    panY = point.y - before.y * scale - (canvas.clientHeight - worldHeight * scale) / 2;
+    zoomAt(pointerPosition(event), Math.exp(-event.deltaY * 0.001));
   }, { passive: false });
   window.addEventListener('keydown', event => {
     if (event.repeat) return;
@@ -404,16 +617,20 @@ kbd { color: #e3eaf0; background: #273440; border: 1px solid #40505e; border-rad
     else if (event.key.toLowerCase() === 'v') editMode = 'erase';
     else if (event.key === 'F1') {
       event.preventDefault();
-      post('/api/cycle', {}).catch(error => connection.textContent = ` · ${error.message}`);
+      cycleTargets();
     }
-    else if (event.key.toLowerCase() === 'e' && activeTeam >= 0) {
-      post('/api/clear', { team: activeTeam, units: [...selected] }).catch(error => connection.textContent = ` · ${error.message}`);
-    }
+    else if (event.key.toLowerCase() === 'e') stopUnits();
   });
   window.addEventListener('keyup', event => {
     if (['b', 'v'].includes(event.key.toLowerCase())) { editMode = null; lastEditedTile = ''; }
   });
-  window.addEventListener('blur', () => { editMode = null; panStart = null; });
+  window.addEventListener('blur', () => {
+    editMode = null;
+    panStart = null;
+    dragStart = null;
+    gesture = null;
+    touches.clear();
+  });
   poll();
   render();
 })();

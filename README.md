@@ -31,6 +31,8 @@ Open <http://127.0.0.1:8080> in your browser. The browser has separate top and b
 
 Browser controls: `1`-`4` control a team, `0` observes, left-drag selects, `Shift` adds to the selection, `Ctrl` removes, right-click issues an order, `Shift` + right-click queues it, `E` stops the selected units (or the whole team), `F1` cycles team targets, `B` builds walls, `V` erases walls, middle-drag pans, and the wheel zooms.
 
+Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` (tap to order, with a `Queue` toggle), `Wall` and `Erase`. `Stop` and `Fit` float over the map. Team, unit count, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
+
 The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, pass a bind address explicitly:
 
 ```sh
