@@ -121,7 +121,7 @@ async fn main() {
         }
 
         if input::is_key_pressed(input::KeyCode::F11) | input::is_key_pressed(input::KeyCode::F) {
-            fullscreen.toggle();
+            fullscreen = !fullscreen; // `fullscreen.toggle()`
             macroquad::miniquad::window::set_fullscreen(fullscreen);
         }
 
