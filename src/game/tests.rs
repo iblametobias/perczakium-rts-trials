@@ -1,5 +1,12 @@
 use crate::{s, sim_math::*};
-use std::{sync::mpsc, time::Duration};
+use std::{
+    env::consts::{ARCH, OS},
+    fs,
+    hash::Hasher,
+    path::Path,
+    sync::mpsc,
+    time::Duration,
+};
 
 use crate::map::{TILE_SIZE, Tile};
 
@@ -329,13 +336,47 @@ fn identical_runs_are_bit_identical() {
         assert_eq!(a, b, "state hash diverged at tick {}", tick + 1);
     }
     assert_eq!(single, run(4));
-    // Print the digest of every tick for cross-build/architecture validation.
+}
+
+fn replay_digest(hashes: &[u64]) -> u64 {
     let mut digest = super::determinism::StateHasher::default();
-    use std::hash::Hasher;
-    for hash in single {
+    for &hash in hashes {
         digest.write_u64(hash);
     }
-    eprintln!("replay digest: {:016x}", digest.finish());
+    digest.finish()
+}
+
+/// Recorded on x86_64 Linux. Update it only when a change is meant to alter the simulation.
+const REPLAY_DIGEST: u64 = 0xe5d0_b548_8ef6_1311;
+
+/// Every architecture, OS and build profile has to reproduce the same replay.
+/// The per-tick hashes are written out so two machines can be diffed.
+#[test]
+fn replay_matches_across_architectures() {
+    let hashes = scripted_run();
+    let digest = replay_digest(&hashes);
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/determinism");
+    fs::create_dir_all(&dir).unwrap();
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let path = dir.join(format!("{ARCH}-{OS}-{profile}.txt"));
+    let lines: String = hashes
+        .iter()
+        .enumerate()
+        .map(|(tick, hash)| format!("{} {hash:016x}\n", tick + 1))
+        .collect();
+    fs::write(&path, lines).unwrap();
+
+    eprintln!("{ARCH}-{OS} {profile} replay digest: {digest:016x}");
+    eprintln!("per-tick hashes: {}", path.display());
+    assert_eq!(
+        digest, REPLAY_DIGEST,
+        "replay differs from the recorded one: got {digest:#018x}"
+    );
 }
 
 #[test]
