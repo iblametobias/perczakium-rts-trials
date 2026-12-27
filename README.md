@@ -19,6 +19,26 @@
 
 A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.
 
+## Browser viewer
+
+A separate headless binary runs the demo simulation and serves a browser-based canvas viewer. It does not open a Macroquad window and adds no dependencies.
+
+```sh
+cargo run --release --bin web
+```
+
+Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, unit-count presets (400, 1600, or 10000 total units), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
+
+Browser controls: `1`-`4` control a team, `0` observes, left-drag selects, `Shift` adds to the selection, `Ctrl` removes, right-click issues an order, `Shift` + right-click queues it, `E` stops the selected units (or the whole team), `F1` cycles team targets, `B` builds walls, `V` erases walls, middle-drag pans, and the wheel zooms.
+
+The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, pass a bind address explicitly:
+
+```sh
+cargo run --release --bin web -- --bind 0.0.0.0:8080
+```
+
+Binding to `0.0.0.0` exposes the command API to the network. Use it only on a trusted network.
+
 ## Defaults
 
 - 4 teams, each with 2500 units.
