@@ -5,10 +5,10 @@
    1. [x] Route all player input through a `Command` queue stamped with a tick
    2. [x] State hash per tick + test across different thread counts
    3. [x] Authoritative simulation uses Q48.16 fixed point, exact integer ray traversal, and canonical state hashing
-   4. [ ] Verify replay digest on different hardware/OS and implement network-stable entity IDs and command ordering
+   4. [x] Verify replay digest on different hardware/OS and implement network-stable entity IDs and command ordering
 
 ## Cleanup
-2. [ ] README: fix unit count (says 400 per team, `main.rs` spawns 2500)
+2. [x] README: fix unit count (says 400 per team, `main.rs` spawns 2500)
 3. [ ] `UpdateManager`: cap the accumulator so a long hitch doesn't cause a fast-forward
 4. [ ] Re-run benchmarks with async flow fields, add a row to `BENCHMARK.md` (include `flow_fields` timing and batch waits)
 

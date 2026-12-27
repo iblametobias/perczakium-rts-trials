@@ -41,6 +41,7 @@ impl Profiler {
         stats.avg = t.iter().sum::<Duration>() / n as u32;
         stats.med = t[n / 2];
         stats.p99 = t[n * 99 / 100];
+        stats.max = t[n - 1];
 
         stats
     }
@@ -51,6 +52,7 @@ pub struct PerformanceStats {
     pub avg: Duration,
     pub med: Duration,
     pub p99: Duration,
+    pub max: Duration,
 }
 
 impl Display for PerformanceStats {

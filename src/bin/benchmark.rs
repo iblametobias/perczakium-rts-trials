@@ -1,4 +1,5 @@
-// Copy to src/bin/benchmark.rs in perczakium-rts-trials.
+// cargo run --release --bin benchmark -- suite [threads]
+// Appends a table for 100 to 40000 units to BENCHMARK.md.
 // cargo run --release --bin benchmark -- 100000 8 300 scaled
 // Args: units, Rayon threads, measured ticks, scaled|fixed, wall edit interval, paced|unpaced
 // A wall edit interval of N paints or erases one tile every N ticks, 0 never does.
@@ -8,41 +9,43 @@ use perczakium_rts_trials::{
     map::{TILE_SIZE, Tile},
 };
 use perczakium_rts_trials::{
+    profiler::{PerformanceStats, Profiler},
     s,
     sim_math::{SimScalar, SimVec2, sqrt},
     update_manager::TICK_TIME,
 };
-use std::{env, fs, time::Instant};
+use std::{
+    env::{
+        self,
+        consts::{ARCH, OS},
+    },
+    fs,
+    io::Write,
+    process::Command,
+    time::{Duration, Instant},
+};
 
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let units: usize = args
-        .first()
-        .map_or(Ok(100_000), |s| s.parse())
-        .expect("units");
-    let threads: usize = args
-        .get(1)
-        .map_or(
-            Ok(std::thread::available_parallelism().map_or(1, |n| n.get())),
-            |s| s.parse(),
-        )
-        .expect("threads");
-    let ticks: usize = args.get(2).map_or(Ok(300), |s| s.parse()).expect("ticks");
-    let mode = args.get(3).map_or("scaled", String::as_str);
-    assert!(units >= 4 && ticks > 0 && threads > 0);
-    assert!(matches!(mode, "fixed" | "scaled"));
-    let edit_every: usize = args
-        .get(4)
-        .map_or(Ok(0), |s| s.parse())
-        .expect("wall edit interval");
-    let pacing = args.get(5).map_or("unpaced", String::as_str);
-    assert!(matches!(pacing, "paced" | "unpaced"));
+const WARMUP: usize = 20;
+const SUITE_UNITS: [usize; 5] = [100, 400, 1600, 10_000, 40_000];
+const SUITE_TICKS: usize = 300;
 
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .expect("Rayon pool");
+struct Run {
+    game: Game,
+    map: SimVec2,
+    /// Tick times after warmup
+    stats: PerformanceStats,
+    /// State hash of every tick, only when asked for
+    hashes: Vec<u64>,
+}
 
+fn simulate(
+    units: usize,
+    ticks: usize,
+    mode: &str,
+    edit_every: usize,
+    paced: bool,
+    hash: bool,
+) -> Run {
     let scale = if mode == "scaled" {
         sqrt(SimScalar::strict_from_num(units) / s!(10000))
     } else {
@@ -85,8 +88,8 @@ fn main() {
         game.set_task(fractions[team ^ 1].component_mul(map), entity);
     }
     let dt = TICK_TIME;
-    const WARMUP: usize = 20;
-    let mut samples = Vec::with_capacity(ticks);
+    let mut profiler = Profiler::new();
+    let mut hashes = Vec::new();
     let mut edits = 0;
     for tick in 0..WARMUP + ticks {
         let start = Instant::now();
@@ -108,26 +111,136 @@ fn main() {
 
         game.update();
         if tick >= WARMUP {
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            profiler.record_tick(start.elapsed());
         }
 
-        if pacing == "paced" {
+        if hash {
+            hashes.push(game.state_hash());
+        }
+
+        if paced {
             std::thread::sleep(dt.saturating_sub(start.elapsed()));
         }
     }
 
-    samples.sort_by(f64::total_cmp);
-    let mean = samples.iter().sum::<f64>() / ticks as f64;
-    let median = if ticks % 2 == 0 {
-        (samples[ticks / 2 - 1] + samples[ticks / 2]) * 0.5
-    } else {
-        samples[ticks / 2]
+    Run {
+        game,
+        map,
+        stats: profiler.get_stats(),
+        hashes,
+    }
+}
+
+/// Runs the whole table and appends it to BENCHMARK.md.
+/// Each size runs twice, on `threads` and on 1 thread, and every tick has to match.
+fn suite(threads: usize) {
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .expect("Rayon pool")
     };
-    let p99 = samples[((ticks as f64 * 0.99).ceil() as usize).saturating_sub(1)];
+    let (many, one) = (pool(threads), pool(1));
+
+    let commit = Command::new("git")
+        .args(["describe", "--always", "--dirty"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .unwrap_or_default();
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+
+    let mut table = format!(
+        "\n## {ARCH}-{OS}, {threads} threads, {profile}, commit {}\n\n\
+         {SUITE_TICKS} ticks after {WARMUP} warmup, scaled map, budget 50 ms per tick.\n\n\
+         |units|avg|med|p99|max|determinism|\n|-|-|-|-|-|-|\n",
+        commit.trim()
+    );
+    for units in SUITE_UNITS {
+        eprintln!("{units} units...");
+        let run = |pool: &rayon::ThreadPool| {
+            pool.install(|| simulate(units, SUITE_TICKS, "scaled", 0, false, true))
+        };
+        let (main, single) = (run(&many), run(&one));
+        let verdict = if main.hashes == single.hashes {
+            "ok"
+        } else {
+            "DIVERGED"
+        };
+        let row = format!(
+            "|{units}|{:.2?}|{:.2?}|{:.2?}|{:.2?}|{verdict} `{:016x}`|\n",
+            main.stats.avg,
+            main.stats.med,
+            main.stats.p99,
+            main.stats.max,
+            main.hashes.last().expect("ticks"),
+        );
+        eprint!("{row}");
+        table.push_str(&row);
+    }
+
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("BENCHMARK.md")
+        .and_then(|mut file| file.write_all(table.as_bytes()))
+        .expect("write BENCHMARK.md");
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "suite") {
+        let threads = args
+            .get(1)
+            .map_or(
+                Ok(std::thread::available_parallelism().map_or(1, |n| n.get())),
+                |s| s.parse(),
+            )
+            .expect("threads");
+        suite(threads);
+        return;
+    }
+    let units: usize = args
+        .first()
+        .map_or(Ok(100_000), |s| s.parse())
+        .expect("units");
+    let threads: usize = args
+        .get(1)
+        .map_or(
+            Ok(std::thread::available_parallelism().map_or(1, |n| n.get())),
+            |s| s.parse(),
+        )
+        .expect("threads");
+    let ticks: usize = args.get(2).map_or(Ok(300), |s| s.parse()).expect("ticks");
+    let mode = args.get(3).map_or("scaled", String::as_str);
+    assert!(units >= 4 && ticks > 0 && threads > 0);
+    assert!(matches!(mode, "fixed" | "scaled"));
+    let edit_every: usize = args
+        .get(4)
+        .map_or(Ok(0), |s| s.parse())
+        .expect("wall edit interval");
+    let pacing = args.get(5).map_or("unpaced", String::as_str);
+    assert!(matches!(pacing, "paced" | "unpaced"));
+
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .expect("Rayon pool");
+
+    let mut run = simulate(units, ticks, mode, edit_every, pacing == "paced", false);
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    let stats = &run.stats;
+    let (mean, median) = (ms(stats.avg), ms(stats.med));
+    let (p99, max) = (ms(stats.p99), ms(stats.max));
+    let (map, game) = (run.map, &mut run.game);
     println!("units,threads,mode,ticks,mean_ms,median_ms,p99_ms,max_ms,theoretical_tps");
     println!(
         "{units},{threads},{mode},{ticks},{mean:.3},{median:.3},{p99:.3},{:.3},{:.2}",
-        samples[ticks - 1],
+        max,
         1000.0 / mean
     );
     eprintln!(
