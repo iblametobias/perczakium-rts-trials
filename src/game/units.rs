@@ -50,7 +50,7 @@ pub struct Resistance(pub(super) SimScalar);
 // Original acceleration law: -ln(1 - 0.95) / 0.5 = 2 ln(20).
 // Precomputed decimal constant, quantized directly to Q48.16.
 const TEST_UNIT_MASS: Mass = Mass(s!(1));
-const TEST_UNIT_SPEED: SimScalar = s!(20);
+pub(super) const TEST_UNIT_SPEED: SimScalar = s!(20);
 const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
 pub(super) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
 

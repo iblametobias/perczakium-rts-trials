@@ -5,11 +5,12 @@ use std::{
     time::Duration,
 };
 
-use crate::map::{FlowField, Map};
+use crate::map::{FlowField, LOAD_SCALE, Map};
 
 use super::{
     Game, OrderId, Position, Tasks, Velocity,
     determinism::{StateHasher, hash_vec2},
+    units::TEST_UNIT_SPEED,
 };
 
 /// Every flow field is refreshed once in this many ticks
@@ -21,8 +22,65 @@ pub(super) const MAX_BATCH: usize = 8;
 
 /// A team settling around its goal does not count as a crowd for itself
 const GOAL_CALM_RADIUS: SimScalar = s!(160.0);
-const STUCK_SPEED: SimScalar = s!(5.0);
-const STUCK_LOAD: u32 = 3;
+
+/// Tunable constants of crowd avoidance. Part of the simulation's rules: every
+/// peer in a lockstep game has to use the same values
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrowdParams {
+    /// false weighs units by speed alone, ignoring their direction
+    pub directional: bool,
+    /// Weight of a unit moving along with the group at full speed
+    pub occupancy: SimScalar,
+    /// Added for one that does not help the group forward
+    pub slow: SimScalar,
+    /// Added on top for one moving against the group at full speed
+    pub opposing: SimScalar,
+    /// Exponent of the slowness term
+    pub gamma: u32,
+    /// Path cost of one unit of average weight around a tile, in tenths of a tile
+    pub cost: u32,
+    /// Most that the crowd can add to a tile
+    pub max_cost: u32,
+}
+
+impl Default for CrowdParams {
+    fn default() -> Self {
+        Self {
+            directional: true,
+            occupancy: s!(1.0),
+            slow: s!(2.0),
+            opposing: s!(2.0),
+            gamma: 2,
+            cost: 3,
+            max_cost: 60,
+        }
+    }
+}
+
+impl CrowdParams {
+    /// Crowd weight of one unit, in `1 / LOAD_SCALE` units. `direction` is where the
+    /// routed group wants to go from the unit's position, of length 0 or 1
+    fn weight(&self, direction: SimVec2, velocity: SimVec2) -> u32 {
+        if !self.directional {
+            let stuck = velocity.length_squared() < s!(25.0);
+            return if stuck { 3 * LOAD_SCALE } else { LOAD_SCALE };
+        }
+
+        // forward speed as a fraction of the group's: 1 along, -1 against
+        let along = div(direction.dot(velocity), TEST_UNIT_SPEED).clamp(s!(-1), s!(1));
+        let slow = s!(1).strict_sub(along.max(s!(0)));
+        let against = (-along).max(s!(0));
+        let slowness = (0..self.gamma).fold(s!(1), |v, _| v.strict_mul(slow));
+
+        let weight =
+            self.occupancy + self.slow.strict_mul(slowness) + self.opposing.strict_mul(against);
+
+        weight
+            .strict_mul(SimScalar::strict_from_num(LOAD_SCALE))
+            .round()
+            .to_num()
+    }
+}
 
 /// Owns everything it reads, so it can run while the game moves on
 struct FlowJob {
@@ -30,6 +88,7 @@ struct FlowJob {
     map: Arc<Map>,
     destination: SimVec2,
     load: Vec<u32>,
+    crowd: CrowdParams,
 }
 
 pub(super) struct FlowBatch {
@@ -144,6 +203,7 @@ impl Game {
                     map: map.clone(),
                     destination,
                     load: self.crowd_load(id, destination),
+                    crowd: self.crowd,
                 }
             })
             .collect();
@@ -169,7 +229,7 @@ impl Game {
                 .map(|job| {
                     (
                         job.order,
-                        FlowField::new(&job.map, job.destination, &job.load),
+                        FlowField::with_crowd(&job.map, job.destination, &job.load, &job.crowd),
                     )
                 })
                 .collect();
@@ -185,9 +245,13 @@ impl Game {
         });
     }
 
-    /// Weight of the units on each tile, as seen by those carrying out `order`
+    /// Weight of the units on each tile, as seen by those carrying out `order`.
+    /// Directions come from the order's previous field, which only changes on
+    /// apply ticks, so the result is deterministic
     fn crowd_load(&mut self, order: OrderId, destination: SimVec2) -> Vec<u32> {
         let mut load = vec![0u32; self.map.tiles.get_tile_count()];
+        let flow = self.flows.get(&order);
+        let crowd = self.crowd;
 
         for (pos, vel, tasks) in self.entities.query_mut::<(&Position, &Velocity, &Tasks)>() {
             if tasks.queue.contains(&order)
@@ -197,16 +261,90 @@ impl Game {
             }
 
             if let Some(i) = self.map.tiles.position_to_index(pos.0) {
+                // no field yet, or no path from here: assume a straight line
+                let direction = flow
+                    .and_then(|flow| flow.direction(pos.0))
+                    .unwrap_or_else(|| (destination - pos.0).normalize_or_zero());
+
                 load[i] = load[i]
-                    .checked_add(if vel.0.length_squared() < STUCK_SPEED * STUCK_SPEED {
-                        STUCK_LOAD
-                    } else {
-                        1
-                    })
+                    .checked_add(crowd.weight(direction, vel.0))
                     .expect("crowd load overflow");
             }
         }
 
         load
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weight_follows_relative_motion() {
+        let weight = |speed: SimScalar| {
+            CrowdParams::default().weight(SimVec2::X, SimVec2::X * speed) / LOAD_SCALE
+        };
+        assert_eq!(weight(TEST_UNIT_SPEED), 1);
+        assert_eq!(weight(s!(0)), 3);
+        assert_eq!(weight(-TEST_UNIT_SPEED), 5);
+        // shoved units are clamped to the full speed values
+        assert_eq!(weight(s!(200)), 1);
+        assert_eq!(weight(s!(-200)), 5);
+        assert_eq!(
+            CrowdParams::default().weight(SimVec2::X, SimVec2::X * (TEST_UNIT_SPEED / s!(2))),
+            LOAD_SCALE * 3 / 2
+        );
+    }
+
+    #[test]
+    fn load_uses_the_direction_of_the_routed_order() {
+        let mut game = Game::new(SimVec2::from_ints(640, 80));
+        let team = game.spawn_team();
+        let pos = SimVec2::from_ints(100, 40);
+        let unit = game.spawn_unit(pos, super::super::TeamMember(team));
+        let i = game.map.tiles.position_to_index(pos).unwrap();
+        let goal = SimVec2::from_ints(600, 40);
+
+        for (speed, expected) in [(TEST_UNIT_SPEED, 1), (-TEST_UNIT_SPEED, 5)] {
+            game.entities.get::<&mut Velocity>(unit).unwrap().0 = SimVec2::X * speed;
+            assert_eq!(game.crowd_load(0, goal)[i], expected * LOAD_SCALE);
+        }
+
+        // an existing field overrides the straight line to the destination
+        let back = FlowField::new(
+            &game.map,
+            SimVec2::from_ints(20, 40),
+            &vec![0; game.map.tiles.get_tile_count()],
+        );
+        game.flows.insert(0, back);
+        assert_eq!(game.crowd_load(0, goal)[i], LOAD_SCALE);
+    }
+
+    #[test]
+    fn prefers_the_gap_that_flows_along() {
+        let mut map = Map::new(SimVec2::from_ints(320, 320));
+        map.fill_rect(
+            SimVec2::from_ints(160, 48),
+            SimVec2::from_ints(176, 272),
+            crate::map::Tile::Wall,
+        );
+        let along = CrowdParams::default().weight(SimVec2::X, SimVec2::X * TEST_UNIT_SPEED);
+        let against = CrowdParams::default().weight(SimVec2::X, -SimVec2::X * TEST_UNIT_SPEED);
+
+        // same number of units in both gaps, and the sides swapped to rule out tie breaks
+        for (upper, lower, down) in [(along, against, false), (against, along, true)] {
+            let mut load = vec![0; map.tiles.get_tile_count()];
+            for (rows, weight) in [(0..6, upper), (34..40, lower)] {
+                for y in rows {
+                    for x in 18..24 {
+                        load[map.tiles.tile_to_index(ivec2(x, y)).unwrap()] = weight;
+                    }
+                }
+            }
+            let flow = FlowField::new(&map, SimVec2::from_ints(300, 160), &load);
+            let steer = flow.steer(SimVec2::from_ints(40, 160), s!(1.0));
+            assert_eq!(steer.y > s!(0), down, "steered {steer}");
+        }
     }
 }

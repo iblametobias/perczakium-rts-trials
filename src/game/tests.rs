@@ -347,7 +347,7 @@ fn replay_digest(hashes: &[u64]) -> u64 {
 }
 
 /// Recorded on x86_64 Linux. Update it only when a change is meant to alter the simulation.
-const REPLAY_DIGEST: u64 = 0xe5d0_b548_8ef6_1311;
+const REPLAY_DIGEST: u64 = 0x8acc_3454_da39_22b5;
 
 /// Every architecture, OS and build profile has to reproduce the same replay.
 /// The per-tick hashes are written out so two machines can be diffed.

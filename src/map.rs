@@ -2,13 +2,14 @@ use crate::{s, sim_math::*};
 use std::hash::{Hash, Hasher};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use crate::grid::Grid;
+use crate::{game::CrowdParams, grid::Grid};
 
 pub const TILE_SIZE: SimScalar = s!(8.0);
 
+/// Unit weights in a crowd load are in `1 / LOAD_SCALE` units
+pub const LOAD_SCALE: u32 = 16;
+
 /// Path costs are in tenths of a tile
-const CROWD_COST: u32 = 3;
-const MAX_CROWD_COST: u32 = 60;
 const WALL_COST: u32 = 6;
 const PULL_SLACK: u32 = 12;
 
@@ -131,7 +132,7 @@ impl Map {
     }
 
     /// Extra cost of each tile, from the crowd around it and from nearby walls
-    fn penalties(&self, load: &[u32]) -> Vec<u32> {
+    fn penalties(&self, load: &[u32], params: &CrowdParams) -> Vec<u32> {
         (0..self.tiles.get_tile_count())
             .map(|i| {
                 let tile = self.tiles.index_to_tile(i);
@@ -148,7 +149,7 @@ impl Map {
                     }
                 }
 
-                (crowd.saturating_mul(CROWD_COST) / 9).min(MAX_CROWD_COST) + wall
+                (crowd.saturating_mul(params.cost) / (9 * LOAD_SCALE)).min(params.max_cost) + wall
             })
             .collect()
     }
@@ -222,8 +223,13 @@ pub struct FlowField {
 }
 
 impl FlowField {
-    /// `load` is the weight of the units standing on each tile
+    /// `load` is the weight of the units on each tile, scaled by `LOAD_SCALE`
     pub fn new(map: &Map, goal: SimVec2, load: &[u32]) -> Self {
+        Self::with_crowd(map, goal, load, &CrowdParams::default())
+    }
+
+    /// Like `new`, with non-default crowd costs
+    pub fn with_crowd(map: &Map, goal: SimVec2, load: &[u32], crowd: &CrowdParams) -> Self {
         assert!(goal.in_world_range(), "goal outside supported world range");
         let count = map.tiles.get_tile_count();
         assert_eq!(load.len(), count);
@@ -242,7 +248,7 @@ impl FlowField {
             }
         }
 
-        let penalty = map.penalties(load);
+        let penalty = map.penalties(load, crowd);
         let half = SimVec2::splat(TILE_SIZE / s!(2.0));
 
         // Dijkstra outwards from the goal
@@ -318,6 +324,12 @@ impl FlowField {
     pub fn reached(&self, map: &Map, position: SimVec2, radius: SimScalar) -> bool {
         position.distance_squared(self.goal) <= radius.strict_mul(radius)
             && map.can_see(position, self.goal)
+    }
+
+    /// Unit vector towards the waypoint, `None` where the field has no path
+    pub fn direction(&self, position: SimVec2) -> Option<SimVec2> {
+        let target = (*self.targets.get(self.targets.position_to_tile(position))?)?;
+        Some((target - position).normalize_or_zero())
     }
 
     /// Desired movement, length 0..=1. Slows down within `arrival_radius` of a visible goal
@@ -406,7 +418,7 @@ mod tests {
         // fill the upper gap with standing units
         for y in 0..6 {
             for x in 18..24 {
-                load[map.tiles.tile_to_index(ivec2(x, y)).unwrap()] = 18;
+                load[map.tiles.tile_to_index(ivec2(x, y)).unwrap()] = 18 * LOAD_SCALE;
             }
         }
         let flow = FlowField::new(&map, vec2(s!(300.0), s!(150.0)), &load);

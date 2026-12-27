@@ -24,7 +24,7 @@ use physics::GRID_CELL_SIZE;
 use units::test_unit_builder;
 
 pub use command::{Command, CommandTickError};
-pub use flow::APPLY_DELAY;
+pub use flow::{APPLY_DELAY, CrowdParams};
 pub use orders::OrderId;
 pub use physics::{Body, BodyQuery};
 pub use units::{
@@ -36,6 +36,8 @@ pub struct Game {
     pub entities: hecs::World,
     map_border: SimVec2,
     pub map: Map,
+    /// Change only before the first tick
+    pub crowd: CrowdParams,
     orders: BTreeMap<OrderId, Order>,
     next_order: OrderId,
     flows: HashMap<OrderId, FlowField>,
@@ -69,6 +71,7 @@ impl Game {
         Self {
             map_border,
             map: Map::new(map_border),
+            crowd: CrowdParams::default(),
             orders: BTreeMap::new(),
             next_order: 0,
             flows: HashMap::new(),
