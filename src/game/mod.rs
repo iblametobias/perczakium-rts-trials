@@ -106,6 +106,9 @@ impl Game {
         }
         self.update_flow_fields();
         self.advance_tasks();
+        if self.tick % orders::RESORT_TICKS == 0 {
+            self.resort_posts();
+        }
 
         self.measure("rebuild_spacial_grid", Self::rebuild_spacial_grid);
         self.measure("steer_and_integrate", |g| g.steer_and_integrate(dt));

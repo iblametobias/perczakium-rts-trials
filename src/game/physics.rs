@@ -38,18 +38,37 @@ const AVOID_VIEW_RANGE: SimScalar = s!(8.0);
 const POST_SLOW_RADIUS: SimScalar = s!(16.0);
 /// A unit starts holding this close to its post, and only goes back to it once
 /// pushed further than `POST_LEAVE`
-const POST_ARRIVE: SimScalar = s!(0.5);
-const POST_LEAVE: SimScalar = s!(1.5);
-/// Units of one order, both this close to their posts, avoid each other less
+const POST_ARRIVE: SimScalar = s!(1.5);
+const POST_LEAVE: SimScalar = s!(2.5);
+/// This close to its post a unit stops dodging others that are also nearly in
+/// place, and drives straight in
+const POST_DOCK_RADIUS: SimScalar = s!(4.5);
+const POST_DOCK_CLOSENESS: SimScalar = s!(0.5);
+/// Docking speed is the remaining distance times this, within these limits
+const POST_DOCK_GAIN: SimScalar = s!(4.0);
+const POST_DOCK_MIN_SPEED: SimScalar = s!(2.0);
+const POST_DOCK_MAX_SPEED: SimScalar = s!(10.0);
+/// Docking changes velocity gradually, so units don't jerk into motion
+const POST_DOCK_ACCEL: SimScalar = s!(40.0);
+/// Units of one formation avoid each other less the closer the other one is to
+/// its post, from fully at this distance
 const POST_NEAR: SimScalar = s!(9.0);
-const POST_NEAR_AVOIDANCE: SimScalar = s!(0.25);
+/// down to this much for one that is standing on it
+const POST_AVOIDANCE: SimScalar = s!(0.1);
 
-/// The order whose formation the unit is settling into
-fn settling(position: SimVec2, tasks: &Tasks) -> Option<OrderId> {
-    tasks
-        .active_post()
-        .filter(|post| position.distance_squared(post.position) <= POST_NEAR * POST_NEAR)
-        .map(|post| post.order)
+/// The formation the unit belongs to, and how far into its place it is, from
+/// zero at `POST_NEAR` or further to one on the post
+fn settling(position: SimVec2, tasks: &Tasks) -> Option<(OrderId, SimScalar)> {
+    tasks.active_post().map(|post| {
+        // no square root for the units that are nowhere near
+        let distance = position.distance_squared(post.position);
+        let closeness = if distance >= POST_NEAR * POST_NEAR {
+            s!(0)
+        } else {
+            s!(1.0).strict_sub(div(sqrt(distance), POST_NEAR))
+        };
+        (post.order, closeness)
+    })
 }
 
 impl Game {
@@ -85,7 +104,7 @@ impl Game {
             .par_bridge()
             .for_each(|batch| {
                 for (this, pos, vel, mass, thrust, drag, col, tasks) in batch {
-                    let group = settling(pos.0, tasks);
+                    let group = tasks.active_post().map(|post| post.order);
                     if let Some(active) = tasks.active_post().copied()
                         && let Some(post) = &mut tasks.post
                     {
@@ -118,6 +137,12 @@ impl Game {
                         }),
                     };
 
+                    let docking = post.is_some_and(|post| {
+                        post.phase != PostPhase::Travel
+                            && pos.0.distance_squared(post.position)
+                                <= POST_DOCK_RADIUS * POST_DOCK_RADIUS
+                    });
+
                     let (avoid, blockers) = avoidance(
                         grid,
                         this,
@@ -128,7 +153,30 @@ impl Game {
                         task.normalize_or_zero(),
                         div(thrust.0, drag.0),
                         group,
+                        docking,
                     );
+
+                    if let Some(post) = post
+                        && docking
+                        && avoid == SimVec2::ZERO
+                    {
+                        let offset = post.position - pos.0;
+                        let distance = offset.length();
+                        let speed = distance
+                            .strict_mul(POST_DOCK_GAIN)
+                            .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED);
+                        let wanted = offset.normalize_or_zero() * speed;
+                        vel.0 += (wanted - vel.0).clamp_length_max(POST_DOCK_ACCEL.strict_mul(dt));
+
+                        // the last step lands exactly on the post
+                        if distance <= vel.0.length().strict_mul(dt) {
+                            pos.0 = post.position;
+                            vel.0 = SimVec2::ZERO;
+                        } else {
+                            pos.0 += vel.0 * dt;
+                        }
+                        continue;
+                    }
 
                     let task = task
                         / s!(1.0).strict_add(
@@ -283,6 +331,7 @@ fn avoidance(
     task_dir: SimVec2,
     max_speed: SimScalar,
     group: Option<OrderId>,
+    docking: bool,
 ) -> (SimVec2, u32) {
     let mut sum = SimVec2::ZERO;
     let mut blockers = 0u32;
@@ -298,8 +347,16 @@ fn avoidance(
             return;
         }
 
-        // neighbours in the same formation are meant to be close
-        let neighbour = group.is_some() && group == other.group;
+        // neighbours in the same formation are meant to be close, and the more
+        // settled one is the less the others have to steer around it
+        let settled = match other.group {
+            Some((order, closeness)) if group == Some(order) => closeness,
+            _ => s!(0),
+        };
+        let neighbour = settled > s!(0);
+        if docking && settled >= POST_DOCK_CLOSENESS {
+            return;
+        }
 
         let reach = BLOCK_REACH.strict_mul(radius.strict_add(other.radius));
         if !neighbour
@@ -331,11 +388,8 @@ fn avoidance(
                 (s!(1.0).strict_sub(div(future_dist, safe_distance))).strict_mul(other.mass),
                 mass,
             );
-            let strength = if neighbour {
-                strength.strict_mul(POST_NEAR_AVOIDANCE)
-            } else {
-                strength
-            };
+            let strength = strength
+                .strict_mul(s!(1.0).strict_sub(s!(1.0).strict_sub(POST_AVOIDANCE) * settled));
             if future_offset != SimVec2::ZERO {
                 sum -= (future_offset / future_dist) * strength;
             }
@@ -362,8 +416,8 @@ pub struct Body {
     pub radius: SimScalar,
     pub mass: SimScalar,
     pub entity: hecs::Entity,
-    /// Set while the unit is close to its post in this order's formation
-    pub group: Option<OrderId>,
+    /// The formation the unit belongs to, and how settled into it it is
+    pub group: Option<(OrderId, SimScalar)>,
 }
 
 impl SpacialyIndexable for Body {

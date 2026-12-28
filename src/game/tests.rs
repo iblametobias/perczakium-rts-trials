@@ -349,7 +349,7 @@ fn replay_digest(hashes: &[u64]) -> u64 {
 }
 
 /// Recorded on x86_64 Linux. Update it only when a change is meant to alter the simulation.
-const REPLAY_DIGEST: u64 = 0x8438_303d_624f_7d81;
+const REPLAY_DIGEST: u64 = 0x1943_acb5_75ae_a116;
 
 /// Every architecture, OS and build profile has to reproduce the same replay.
 /// The per-tick hashes are written out so two machines can be diffed.
@@ -623,6 +623,10 @@ fn units_settle_on_their_posts_without_jitter() {
     let (mut game, units) = formed();
     assert_eq!(holding(&game, &units), units.len());
 
+    for &unit in &units {
+        assert_eq!(position(&game, unit), post(&game, unit).unwrap().position);
+    }
+
     let before: Vec<_> = units.iter().map(|&u| position(&game, u)).collect();
     for _ in 0..100 {
         game.update();
@@ -635,16 +639,31 @@ fn units_settle_on_their_posts_without_jitter() {
 }
 
 #[test]
+fn units_on_each_others_posts_trade_them() {
+    let (mut game, units) = formed();
+    let (a, b) = (units[0], units[99]);
+    let (pa, pb) = (position(&game, a), position(&game, b));
+    game.entities.get::<&mut Position>(a).unwrap().0 = pb;
+    game.entities.get::<&mut Position>(b).unwrap().0 = pa;
+
+    run(&mut game, 200);
+
+    assert_eq!(post(&game, a).unwrap().position, pb);
+    assert_eq!(post(&game, b).unwrap().position, pa);
+    assert_eq!(holding(&game, &units), units.len());
+}
+
+#[test]
 fn a_pushed_unit_returns_to_its_post() {
     let (mut game, units) = formed();
     let unit = units[0];
-    let target = post(&game, unit).unwrap().position;
     game.entities.get::<&mut Position>(unit).unwrap().0 = SimVec2::from_ints(520, 60);
 
     run(&mut game, 400);
 
-    assert_eq!(post(&game, unit).unwrap().position, target);
-    assert!(position(&game, unit).distance(target) <= s!(1.5));
+    // it may have traded posts on the way back
+    let target = post(&game, unit).unwrap().position;
+    assert_eq!(position(&game, unit), target);
     assert_eq!(holding(&game, &units), units.len());
 }
 
@@ -652,7 +671,6 @@ fn a_pushed_unit_returns_to_its_post() {
 fn a_unit_pushed_behind_a_wall_returns_by_the_flow_field() {
     let (mut game, units) = formed();
     let unit = units[0];
-    let target = post(&game, unit).unwrap().position;
     game.map.fill_rect(
         SimVec2::from_ints(320, 120),
         SimVec2::from_ints(328, 240),
@@ -665,8 +683,10 @@ fn a_unit_pushed_behind_a_wall_returns_by_the_flow_field() {
     assert_eq!(post(&game, unit).unwrap().phase, PostPhase::Travel);
     run(&mut game, 600);
 
-    assert_eq!(post(&game, unit).unwrap().position, target);
-    assert!(position(&game, unit).distance(target) <= s!(1.5));
+    // it may have traded posts on the way back
+    let target = post(&game, unit).unwrap().position;
+    assert_eq!(position(&game, unit), target);
+    assert_eq!(holding(&game, &units), units.len());
 }
 
 #[test]

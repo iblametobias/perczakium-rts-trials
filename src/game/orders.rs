@@ -1,5 +1,5 @@
 use crate::{s, sim_math::*};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::map::TILE_SIZE;
 
@@ -10,6 +10,11 @@ use super::{
 
 /// A unit has arrived within this times the square root of the group size
 const ARRIVAL_PACKING: SimScalar = s!(2.5);
+
+/// Ticks between looking for posts worth trading
+pub(super) const RESORT_TICKS: usize = 10;
+/// A trade has to save this much squared distance, so near ties don't flap
+const RESORT_MIN_GAIN: SimScalar = s!(20.0);
 
 pub type OrderId = u64;
 
@@ -173,6 +178,83 @@ impl Game {
 
         for id in blocked {
             self.form_up(id);
+        }
+    }
+
+    /// Lets units of one formation trade posts where that shortens the way,
+    /// such as when one already standing is in front of one trying to get past
+    pub(super) fn resort_posts(&mut self) {
+        let orders = &self.orders;
+        let mut groups: BTreeMap<OrderId, Vec<(hecs::Entity, SimVec2, SimScalar, Post)>> =
+            BTreeMap::new();
+        for (unit, pos, col, tasks) in self
+            .entities
+            .query_mut::<(hecs::Entity, &Position, &Collider, &Tasks)>()
+        {
+            let Some(&post) = tasks.active_post() else {
+                continue;
+            };
+            let order = &orders[&post.order];
+            // only units that have made it to the formation take part
+            if pos.0.distance_squared(order.anchor)
+                <= order.seek_radius.strict_mul(order.seek_radius)
+            {
+                groups
+                    .entry(post.order)
+                    .or_default()
+                    .push((unit, pos.0, col.radius, post));
+            }
+        }
+
+        for units in groups.values_mut() {
+            units.sort_unstable_by_key(|&(unit, ..)| unit);
+
+            // a trade needs at least one unit that is not standing yet
+            for a in 0..units.len() {
+                let (unit, position, radius, post) = units[a];
+                if post.phase == PostPhase::Hold {
+                    continue;
+                }
+
+                let mut best = None;
+                let mut best_gain = RESORT_MIN_GAIN;
+                for (b, &(_, other, other_radius, theirs)) in units.iter().enumerate() {
+                    let now = position
+                        .distance_squared(post.position)
+                        .strict_add(other.distance_squared(theirs.position));
+                    let traded = position
+                        .distance_squared(theirs.position)
+                        .strict_add(other.distance_squared(post.position));
+                    let gain = now.strict_sub(traded);
+
+                    // the line checks are the expensive part, so they go last
+                    if gain > best_gain
+                        && radius == other_radius
+                        && self.map.can_pass(position, theirs.position, radius)
+                        && self.map.can_pass(other, post.position, radius)
+                    {
+                        best = Some(b);
+                        best_gain = gain;
+                    }
+                }
+
+                let Some(b) = best else {
+                    continue;
+                };
+                let (other_unit, .., theirs) = units[b];
+                for (i, unit, position) in
+                    [(a, unit, theirs.position), (b, other_unit, post.position)]
+                {
+                    let new = Post {
+                        position,
+                        phase: PostPhase::Seek,
+                        ..post
+                    };
+                    units[i].3 = new;
+                    let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
+                    tasks.post = Some(new);
+                }
+            }
         }
     }
 
