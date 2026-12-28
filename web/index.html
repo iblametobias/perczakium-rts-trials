@@ -22,6 +22,8 @@
     <button type="button" data-mod="remove" data-for="select">Remove</button>
     <button type="button" data-mod="queue" data-for="move">Queue</button>
     <button type="button" id="stop-float">Stop</button>
+    <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+    <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
     <button type="button" id="fit">Fit</button>
   </div>
   <div id="help">
@@ -51,20 +53,34 @@
     <button id="cycle" class="touch-extra">Next targets</button>
   </section>
   <div class="dock-divider"></div>
-  <section class="control-group" aria-label="Unit count">
-    <span class="group-label">UNITS</span>
-    <button data-units="400">400</button>
-    <button data-units="1600" class="active">1,600</button>
-    <button data-units="10000">10,000</button>
+  <section class="control-group scenario-control" aria-label="Simulation setup">
+    <label class="group-label" for="unit-count">UNITS</label>
+    <select id="unit-count" aria-label="Unit count">
+      <option value="400">400</option><option value="800">800</option>
+      <option value="1200">1,200</option><option value="1600" selected>1,600</option>
+      <option value="2400">2,400</option><option value="3200">3,200</option>
+      <option value="4800">4,800</option><option value="6400">6,400</option>
+      <option value="8000">8,000</option><option value="10000">10,000</option>
+    </select>
   </section>
-  <div class="dock-divider"></div>
-  <section class="control-group" aria-label="Map size">
-    <span class="group-label">MAP SIZE</span>
-    <button data-map-scale="1" title="Quarter-size map">1x</button>
-    <button data-map-scale="2" title="Half-size map">2x</button>
-    <button data-map-scale="4" class="active" title="Original map size">4x</button>
-    <button data-map-scale="8" title="Double-size map">8x</button>
+  <section class="control-group scenario-control" aria-label="Map orientation">
+    <label class="group-label" for="map-orientation">ORIENTATION</label>
+    <select id="map-orientation" aria-label="Map orientation">
+      <option value="landscape" selected>Landscape</option>
+      <option value="portrait">Portrait</option>
+    </select>
   </section>
+  <section class="control-group scenario-control" aria-label="Map size">
+    <label class="group-label" for="map-preset">MAP SIZE</label>
+    <select id="map-preset" aria-label="Map size">
+      <option value="0">Compact · 1x</option>
+      <option value="1">Small · 2x</option>
+      <option value="2" selected>Standard · 4x</option>
+      <option value="3">Large · 8x</option>
+      <option value="4">Huge · 16x</option>
+    </select>
+  </section>
+  <button id="apply-scenario" type="button">Apply</button>
   <div id="selection-count">Selected: 0</div>
   <button id="show-help" type="button" title="Show controls hint">?</button>
 </footer>
@@ -81,7 +97,8 @@
   let activeTeam = 0;
   let selected = new Set();
   let currentUnits = 1600;
-  let currentMapScale = 4;
+  let currentMapPreset = 2;
+  let currentOrientation = 'landscape';
   let scenarioBusy = false;
   let zoom = 1;
   let panX = 0, panY = 0;
@@ -220,21 +237,23 @@
       openMenu(false);
     });
   });
-  function updateScenarioButtons() {
-    for (const button of document.querySelectorAll('[data-units]')) {
-      button.classList.toggle('active', Number(button.dataset.units) === currentUnits);
-    }
-    for (const button of document.querySelectorAll('[data-map-scale]')) {
-      button.classList.toggle('active', Number(button.dataset.mapScale) === currentMapScale);
-    }
+  function readScenarioControls() {
+    currentUnits = Number(document.getElementById('unit-count').value);
+    currentMapPreset = Number(document.getElementById('map-preset').value);
+    currentOrientation = document.getElementById('map-orientation').value;
   }
   async function configureScenario() {
     if (scenarioBusy) return;
+    readScenarioControls();
     scenarioBusy = true;
-    const controls = document.querySelectorAll('[data-units], [data-map-scale]');
-    controls.forEach(button => button.disabled = true);
+    const controls = document.querySelectorAll('#unit-count, #map-preset, #map-orientation, #apply-scenario');
+    controls.forEach(control => control.disabled = true);
     try {
-      await post('/api/config', { units: currentUnits, mapScale: currentMapScale });
+      await post('/api/config', {
+        units: currentUnits,
+        mapPreset: currentMapPreset,
+        portrait: currentOrientation === 'portrait'
+      });
       selected.clear();
       zoom = 1;
       panX = 0;
@@ -249,23 +268,10 @@
       connection.textContent = ` · ${error.message}`;
     } finally {
       scenarioBusy = false;
-      controls.forEach(button => button.disabled = false);
+      controls.forEach(control => control.disabled = false);
     }
   }
-  document.querySelectorAll('[data-units]').forEach(button => {
-    button.addEventListener('click', () => {
-      currentUnits = Number(button.dataset.units);
-      updateScenarioButtons();
-      configureScenario();
-    });
-  });
-  document.querySelectorAll('[data-map-scale]').forEach(button => {
-    button.addEventListener('click', () => {
-      currentMapScale = Number(button.dataset.mapScale);
-      updateScenarioButtons();
-      configureScenario();
-    });
-  });
+  document.getElementById('apply-scenario').addEventListener('click', configureScenario);
   document.getElementById('close-help').addEventListener('click', () => {
     document.getElementById('help').hidden = true;
   });
@@ -336,6 +342,8 @@
   document.getElementById('stop-float').addEventListener('click', stopUnits);
   document.getElementById('cycle').addEventListener('click', cycleTargets);
   document.getElementById('fit').addEventListener('click', fitView);
+  document.getElementById('zoom-in').addEventListener('click', () => zoomAt({ x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }, 1.25));
+  document.getElementById('zoom-out').addEventListener('click', () => zoomAt({ x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }, 0.8));
   window.matchMedia('(orientation: portrait)').addEventListener('change', fitView);
   if (window.matchMedia('(pointer: coarse)').matches) enableTouch();
   chooseTeam(activeTeam);

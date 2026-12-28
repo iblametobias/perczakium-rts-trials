@@ -14,7 +14,7 @@ use perczakium_rts_trials::{
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
 
-const DEFAULT_MAP_SCALE: usize = 4;
+const DEFAULT_MAP_PRESET: usize = 2;
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const STYLE_CSS: &str = include_str!("../../web/style.css");
@@ -72,19 +72,20 @@ struct ServerState {
     metrics: SimulationMetrics,
 }
 
-fn map_dimensions(map_scale: usize) -> (i32, i32) {
-    // The labels describe total map area relative to the 1x quarter-size map.
-    match map_scale {
-        1 => (960, 544),
-        2 => (1360, 768),
-        4 => (1920, 1080),
-        8 => (2720, 1528),
-        _ => unreachable!("map scale is validated by the API"),
-    }
+fn map_dimensions(map_preset: usize, portrait: bool) -> (i32, i32) {
+    let (width, height) = match map_preset {
+        0 => (960, 544),
+        1 => (1360, 768),
+        2 => (1920, 1080),
+        3 => (2720, 1528),
+        4 => (3840, 2160),
+        _ => unreachable!("map preset is validated by the API"),
+    };
+    if portrait { (height, width) } else { (width, height) }
 }
 
-fn create_state(total_units: usize, map_scale: usize) -> ServerState {
-    let (world_width, world_height) = map_dimensions(map_scale);
+fn create_state(total_units: usize, map_preset: usize, portrait: bool) -> ServerState {
+    let (world_width, world_height) = map_dimensions(map_preset, portrait);
     let world = TestWorld::new(Config {
         width: world_width,
         height: world_height,
@@ -267,14 +268,15 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
     match path {
         "/api/config" => {
             let total_units = integer_field(body, "units")?;
-            let map_scale = integer_field(body, "mapScale")?;
-            if ![400, 1600, 10_000].contains(&total_units) {
-                return Err("units must be 400, 1600, or 10000".to_owned());
+            let map_preset = integer_field(body, "mapPreset")?;
+            let portrait = bool_field(body, "portrait")?;
+            if !(400..=10_000).contains(&total_units) || total_units % 4 != 0 {
+                return Err("units must be between 400 and 10000 and divisible by 4".to_owned());
             }
-            if ![1, 2, 4, 8].contains(&map_scale) {
-                return Err("mapScale must be 1, 2, 4, or 8".to_owned());
+            if map_preset > 4 {
+                return Err("mapPreset must be between 0 and 4".to_owned());
             }
-            *state = create_state(total_units, map_scale);
+            *state = create_state(total_units, map_preset, portrait);
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/order" => {
@@ -431,7 +433,8 @@ fn main() -> std::io::Result<()> {
 
     let state = Arc::new(Mutex::new(create_state(
         Config::default().units_per_team as usize * TEAM_COUNT,
-        DEFAULT_MAP_SCALE,
+        DEFAULT_MAP_PRESET,
+        false,
     )));
     let simulation_state = Arc::clone(&state);
     thread::spawn(move || {
