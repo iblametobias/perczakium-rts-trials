@@ -60,15 +60,20 @@ impl Default for CrowdParams {
 
 impl CrowdParams {
     /// Crowd weight of one unit, in `1 / LOAD_SCALE` units. `direction` is where the
-    /// routed group wants to go from the unit's position, of length 0 or 1
-    fn weight(&self, direction: SimVec2, velocity: SimVec2) -> u32 {
+    /// routed group wants to go from the unit's position, of length 0 or 1. It is
+    /// None for a unit of that group, which is judged by its speed alone
+    fn weight(&self, direction: Option<SimVec2>, velocity: SimVec2) -> u32 {
         if !self.directional {
             let stuck = velocity.length_squared() < s!(25.0);
             return if stuck { 3 * LOAD_SCALE } else { LOAD_SCALE };
         }
 
         // forward speed as a fraction of the group's: 1 along, -1 against
-        let along = div(direction.dot(velocity), TEST_UNIT_SPEED).clamp(s!(-1), s!(1));
+        let forward = match direction {
+            Some(direction) => direction.dot(velocity),
+            None => velocity.length(),
+        };
+        let along = div(forward, TEST_UNIT_SPEED).clamp(s!(-1), s!(1));
         let slow = s!(1).strict_sub(along.max(s!(0)));
         let against = (-along).max(s!(0));
         let slowness = (0..self.gamma).fold(s!(1), |v, _| v.strict_mul(slow));
@@ -263,10 +268,11 @@ impl Game {
             }
 
             if let Some(i) = self.map.tiles.position_to_index(pos.0) {
-                // no field yet, or no path from here: assume a straight line
-                let direction = flow
-                    .and_then(|flow| flow.direction(pos.0))
-                    .unwrap_or_else(|| (destination - pos.0).normalize_or_zero());
+                let direction = (tasks.queue.front() != Some(&order)).then(|| {
+                    // no field yet, or no path from here: assume a straight line
+                    flow.and_then(|flow| flow.direction(pos.0))
+                        .unwrap_or_else(|| (destination - pos.0).normalize_or_zero())
+                });
 
                 load[i] = load[i]
                     .checked_add(crowd.weight(direction, vel.0))
@@ -285,7 +291,7 @@ mod tests {
     #[test]
     fn weight_follows_relative_motion() {
         let weight = |speed: SimScalar| {
-            CrowdParams::default().weight(SimVec2::X, SimVec2::X * speed) / LOAD_SCALE
+            CrowdParams::default().weight(Some(SimVec2::X), SimVec2::X * speed) / LOAD_SCALE
         };
         assert_eq!(weight(TEST_UNIT_SPEED), 1);
         assert_eq!(weight(s!(0)), 3);
@@ -294,9 +300,18 @@ mod tests {
         assert_eq!(weight(s!(200)), 1);
         assert_eq!(weight(s!(-200)), 5);
         assert_eq!(
-            CrowdParams::default().weight(SimVec2::X, SimVec2::X * (TEST_UNIT_SPEED / s!(2))),
+            CrowdParams::default().weight(Some(SimVec2::X), SimVec2::X * (TEST_UNIT_SPEED / s!(2))),
             LOAD_SCALE * 3 / 2
         );
+    }
+
+    #[test]
+    fn own_group_is_judged_by_speed_alone() {
+        let weight = |velocity| CrowdParams::default().weight(None, velocity);
+        for direction in [SimVec2::X, -SimVec2::X, SimVec2::X.perp()] {
+            assert_eq!(weight(direction * TEST_UNIT_SPEED), LOAD_SCALE);
+        }
+        assert_eq!(weight(SimVec2::X * s!(0)), 3 * LOAD_SCALE);
     }
 
     #[test]
@@ -331,8 +346,8 @@ mod tests {
             SimVec2::from_ints(176, 272),
             crate::map::Tile::Wall,
         );
-        let along = CrowdParams::default().weight(SimVec2::X, SimVec2::X * TEST_UNIT_SPEED);
-        let against = CrowdParams::default().weight(SimVec2::X, -SimVec2::X * TEST_UNIT_SPEED);
+        let along = CrowdParams::default().weight(Some(SimVec2::X), SimVec2::X * TEST_UNIT_SPEED);
+        let against = CrowdParams::default().weight(Some(SimVec2::X), -SimVec2::X * TEST_UNIT_SPEED);
 
         // same number of units in both gaps, and the sides swapped to rule out tie breaks
         for (upper, lower, down) in [(along, against, false), (against, along, true)] {
