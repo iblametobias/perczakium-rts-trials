@@ -1,4 +1,5 @@
 use crate::{s, sim_math::*};
+mod combat;
 mod command;
 mod determinism;
 mod flow;
@@ -24,6 +25,7 @@ use flow::FlowBatch;
 use orders::Order;
 use physics::GRID_CELL_SIZE;
 
+pub use combat::{Attack, Health, Projectile, Ranged, Weapons};
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};
 pub use orders::OrderId;
@@ -53,6 +55,8 @@ pub struct Game {
     waits: usize,
     spacial_grid: SpacialIndex<Body>,
     pairs: Vec<(u32, u32)>,
+    target_grid: SpacialIndex<combat::Target>,
+    projectiles: Vec<Projectile>,
     profilers: HashMap<&'static str, Profiler>,
 }
 
@@ -67,6 +71,7 @@ impl Game {
         p.insert("rebuild_spacial_grid", Profiler::new());
         p.insert("steer_and_integrate", Profiler::new());
         p.insert("resolve_collisions", Profiler::new());
+        p.insert("combat", Profiler::new());
         p.insert("flow_fields", Profiler::new());
 
         Self {
@@ -87,6 +92,8 @@ impl Game {
             entities: hecs::World::new(),
             pairs: Vec::new(),
             spacial_grid: SpacialIndex::new(map_border, GRID_CELL_SIZE),
+            target_grid: SpacialIndex::new(map_border, combat::TARGET_CELL_SIZE),
+            projectiles: Vec::new(),
             profilers: p,
         }
     }
@@ -119,6 +126,8 @@ impl Game {
             self.measure("resolve_collisions", Self::resolve_collisions);
         }
         self.clamp_to_map();
+
+        self.measure("combat", Self::combat);
     }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {

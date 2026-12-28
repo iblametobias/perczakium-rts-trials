@@ -177,6 +177,29 @@
       ctx.strokeStyle = '#a3ffb0';
       ctx.lineWidth = Math.max(0.7, Math.min(2, 1.2 / m.scale));
       ctx.stroke(rings);
+      const shots = new Path2D();
+      const shotRadius = Math.max(0.5, 1.2 / m.scale);
+      for (const [x, y] of snapshot.shots) {
+        shots.moveTo(x + shotRadius, y);
+        shots.arc(x, y, shotRadius, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = '#fde047';
+      ctx.fill(shots);
+      // bars for the wounded, over everything else
+      const barWidth = radius * 2;
+      const barHeight = Math.max(0.7, 2 / m.scale);
+      const barBack = new Path2D();
+      const barFill = new Path2D();
+      for (const [, , x, y, health] of snapshot.units) {
+        if (health === undefined) continue;
+        const top = y - radius - barHeight * 1.5;
+        barBack.rect(x - radius, top, barWidth, barHeight);
+        barFill.rect(x - radius, top, barWidth * health, barHeight);
+      }
+      ctx.fillStyle = '#3f3f46';
+      ctx.fill(barBack);
+      ctx.fillStyle = '#4ade80';
+      ctx.fill(barFill);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (dragStart) {
         const x = Math.min(dragStart.x, dragStart.currentX);
@@ -198,6 +221,9 @@
   }
   function updateStats() {
     if (!snapshot) return;
+    // forget units that have died
+    const alive = new Set(snapshot.units.map(unit => unit[0]));
+    for (const id of selected) if (!alive.has(id)) selected.delete(id);
     document.getElementById('tick-stat').textContent = snapshot.tick.toLocaleString();
     document.getElementById('rate-stat').textContent = `${snapshot.stats.simTps.toFixed(1)} TPS`;
     document.getElementById('avg-stat').textContent = `${snapshot.stats.tickAvgMs.toFixed(2)} ms`;

@@ -126,6 +126,11 @@ impl Game {
                 .get::<&Resistance>(entity)
                 .expect("unit resistance");
             let tasks = self.entities.get::<&Tasks>(entity).expect("unit tasks");
+            super::combat::hash_unit(
+                self.entities.get::<&super::Health>(entity).ok().as_deref(),
+                self.entities.get::<&super::Weapons>(entity).ok().as_deref(),
+                &mut hash,
+            );
             hash_vec2(p.0, &mut hash);
             hash_vec2(previous.0, &mut hash);
             hash_vec2(velocity.0, &mut hash);
@@ -160,6 +165,11 @@ impl Game {
                 }
                 Err(_) => 0u8.hash(&mut hash),
             }
+        }
+
+        (self.projectiles.len() as u64).hash(&mut hash);
+        for projectile in &self.projectiles {
+            projectile.hash_state(&mut hash);
         }
 
         self.next_order.hash(&mut hash);

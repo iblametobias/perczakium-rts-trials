@@ -73,8 +73,14 @@ impl Selection {
         self.drag = None;
     }
 
+    /// Forgets units that have died
+    pub fn retain_alive(&mut self, game: &Game) {
+        self.units.retain(|&unit| game.entities.contains(unit));
+    }
+
     /// Who an order goes to: the selection, or the whole team if nothing is selected
-    pub fn recipients(&self, game: &mut Game, team: hecs::Entity) -> Vec<hecs::Entity> {
+    pub fn recipients(&mut self, game: &mut Game, team: hecs::Entity) -> Vec<hecs::Entity> {
+        self.retain_alive(game);
         if self.units.is_empty() {
             game.team_units(team)
         } else {
