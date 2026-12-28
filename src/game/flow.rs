@@ -7,10 +7,11 @@ use std::{
 
 use crate::map::{FlowField, LOAD_SCALE, Map};
 
+use crate::example::TEST_UNIT_SPEED;
+
 use super::{
     Game, OrderId, Position, Tasks, Velocity,
     determinism::{StateHasher, hash_vec2},
-    units::TEST_UNIT_SPEED,
 };
 
 /// Every flow field is refreshed once in this many ticks

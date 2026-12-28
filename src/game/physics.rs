@@ -5,10 +5,12 @@ use crate::{
     spatial_index::{SpacialIndex, SpacialyIndexable},
 };
 
+use crate::example::TEST_UNIT_COLLIDER;
+
 use super::{
     Collider, Game, Mass, OrderId, Position, PreviousPosition, Resistance, Tasks, Thrust, Velocity,
     orders::Order,
-    units::{Post, PostPhase, TEST_UNIT_COLLIDER},
+    units::{Post, PostPhase},
 };
 
 pub(super) const GRID_CELL_SIZE: SimScalar = s!(8.0);

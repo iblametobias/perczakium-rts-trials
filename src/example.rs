@@ -1,0 +1,157 @@
+//! The demo scenario shared by the binaries: the test unit, the test world and its starting config
+
+use crate::{
+    game::{
+        Collider, Command, Game, KineticBody, Mass, Position, PreviousPosition, Resistance, Tasks,
+        TeamMember, Thrust, Unit, Velocity,
+    },
+    map::Tile,
+    s,
+    sim_math::{SimScalar, SimVec2},
+};
+
+// Original acceleration law: -ln(1 - 0.95) / 0.5 = 2 ln(20).
+// Precomputed decimal constant, quantized directly to Q48.16.
+const TEST_UNIT_MASS: Mass = Mass(s!(1));
+pub(crate) const TEST_UNIT_SPEED: SimScalar = s!(20);
+const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
+pub(crate) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
+
+pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityBuilder {
+    let mut builder = hecs::EntityBuilder::new();
+    builder
+        .add(Unit)
+        .add_bundle(KineticBody {
+            c_position: Position(pos),
+            p_position: PreviousPosition(pos),
+            c_velocity: Velocity::default(),
+            mass: TEST_UNIT_MASS,
+        })
+        .add(TEST_UNIT_COLLIDER)
+        .add(Tasks::default())
+        .add_bundle((
+            Thrust(TEST_UNIT_RESISTANCE.strict_mul(TEST_UNIT_SPEED)),
+            Resistance(TEST_UNIT_RESISTANCE),
+        ))
+        .add(team);
+
+    builder
+}
+
+pub const TEAM_COUNT: usize = 4;
+
+/// Map size the walls and spawn points are laid out for
+const BASE_WIDTH: i32 = 1920;
+const BASE_HEIGHT: i32 = 1080;
+/// `(min_x, min_y, max_x, max_y)` on the base map
+const WALLS: [(i32, i32, i32, i32); 3] = [
+    (944, 272, 976, 808),
+    (400, 528, 760, 552),
+    (1160, 528, 1520, 552),
+];
+/// Distance of each team's spawn from its corner, on the base map
+const SPAWN_INSET: i32 = 240;
+const UNIT_SPACING: SimScalar = s!(4);
+/// Which team's spawn each team heads for, one row per task
+const TASK_ROTATIONS: [[usize; TEAM_COUNT]; TEAM_COUNT] =
+    [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub width: i32,
+    pub height: i32,
+    pub units_per_team: i32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            width: BASE_WIDTH,
+            height: BASE_HEIGHT,
+            units_per_team: 400,
+        }
+    }
+}
+
+pub struct TestWorld {
+    pub game: Game,
+    pub border: SimVec2,
+    pub teams: [hecs::Entity; TEAM_COUNT],
+    /// Each team's units, in spawn order
+    pub units: [Vec<hecs::Entity>; TEAM_COUNT],
+    spawns: [SimVec2; TEAM_COUNT],
+    task: usize,
+}
+
+impl TestWorld {
+    /// Builds the map, spawns the teams and queues their first task
+    pub fn new(config: Config) -> Self {
+        // Rounds to the nearest unit
+        let scale =
+            |value: i32, size: i32, base: i32| ((value * size + base / 2) / base).clamp(0, size);
+        let point = |x, y| {
+            SimVec2::from_ints(
+                scale(x, config.width, BASE_WIDTH),
+                scale(y, config.height, BASE_HEIGHT),
+            )
+        };
+
+        let border = SimVec2::from_ints(config.width, config.height);
+        let mut game = Game::new(border);
+
+        for (min_x, min_y, max_x, max_y) in WALLS {
+            game.map
+                .fill_rect(point(min_x, min_y), point(max_x, max_y), Tile::Wall);
+        }
+
+        let pos = point(SPAWN_INSET, SPAWN_INSET);
+        let spawns = [
+            pos,
+            border - pos,
+            SimVec2::new(pos.x, border.y - pos.y),
+            SimVec2::new(border.x - pos.x, pos.y),
+        ];
+
+        let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
+
+        let count = config.units_per_team;
+        let width = count.isqrt().max(1);
+        let height = count / width;
+        let block_center = SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2);
+        let units = std::array::from_fn(|team| {
+            (0..count)
+                .map(|i| {
+                    let position = SimVec2::from_ints(i % width, i / width) * UNIT_SPACING
+                        - block_center
+                        + spawns[team];
+                    game.spawn_unit(position, TeamMember(teams[team]))
+                })
+                .collect()
+        });
+
+        let mut world = Self {
+            game,
+            border,
+            teams,
+            units,
+            spawns,
+            task: 0,
+        };
+        world.cycle_tasks();
+        world
+    }
+
+    /// Sends every team on to its next target
+    pub fn cycle_tasks(&mut self) {
+        self.task = (self.task + 1) % TASK_ROTATIONS.len();
+
+        for (team, target) in self.teams.into_iter().zip(TASK_ROTATIONS[self.task]) {
+            self.game
+                .queue_next_command(Command::SetTeamTask {
+                    team,
+                    destination: self.spawns[target],
+                })
+                .expect("queue team task");
+        }
+    }
+}

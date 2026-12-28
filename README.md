@@ -43,7 +43,7 @@ Binding to `0.0.0.0` exposes the command API to the network. Use it only on a tr
 
 ## Defaults
 
-- 4 teams, each with 2500 units.
+- 4 teams, each with 400 units.
 - 20 simulation ticks per second.
 - Map size: 1920 × 1080.
 - Profiler displayed during simulation.

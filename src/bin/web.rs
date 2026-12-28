@@ -8,23 +8,13 @@ use std::{
 };
 
 use perczakium_rts_trials::{
-    game::{Command, Game, Position, TeamMember},
+    example::{Config, TEAM_COUNT, TestWorld},
+    game::{Command, Position},
     map::Tile,
-    s,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
 
-const BASE_WORLD_WIDTH: i32 = 1920;
-const BASE_WORLD_HEIGHT: i32 = 1080;
-const TEAM_COUNT: usize = 4;
-const DEFAULT_UNIT_COUNT: usize = 10_000;
 const DEFAULT_MAP_SCALE: usize = 4;
-const TASK_ROTATIONS: [[usize; TEAM_COUNT]; TEAM_COUNT] = [
-    [0, 1, 2, 3],
-    [1, 0, 3, 2],
-    [2, 3, 0, 1],
-    [3, 2, 1, 0],
-];
 
 const INDEX_HTML: &str = r###"<!doctype html>
 <html lang="en">
@@ -102,7 +92,7 @@ body.touch #help { padding-right: 56px; }
   <div class="sim-stat"><span>SIMULATION RATE</span><strong id="rate-stat">-- TPS</strong></div>
   <div class="sim-stat"><span>AVG UPDATE</span><strong id="avg-stat">-- ms</strong></div>
   <div class="sim-stat"><span>PEAK UPDATE (1S)</span><strong id="peak-stat">-- ms</strong></div>
-  <div class="sim-stat"><span>ACTIVE UNITS</span><strong id="units-stat">10,000</strong></div>
+  <div class="sim-stat"><span>ACTIVE UNITS</span><strong id="units-stat">1,600</strong></div>
   <div class="sim-stat"><span>MAP DIMENSIONS</span><strong id="map-stat">1920 × 1080</strong></div>
 </header>
 <main>
@@ -144,8 +134,8 @@ body.touch #help { padding-right: 56px; }
   <section class="control-group" aria-label="Unit count">
     <span class="group-label">UNITS</span>
     <button data-units="400">400</button>
-    <button data-units="1600">1,600</button>
-    <button data-units="10000" class="active">10,000</button>
+    <button data-units="1600" class="active">1,600</button>
+    <button data-units="10000">10,000</button>
   </section>
   <div class="dock-divider"></div>
   <section class="control-group" aria-label="Map size">
@@ -170,7 +160,7 @@ body.touch #help { padding-right: 56px; }
   let snapshot = null;
   let activeTeam = 0;
   let selected = new Set();
-  let currentUnits = 10000;
+  let currentUnits = 1600;
   let currentMapScale = 4;
   let scenarioBusy = false;
   let zoom = 1;
@@ -681,10 +671,7 @@ impl SimulationMetrics {
 }
 
 struct ServerState {
-    game: Game,
-    teams: [hecs::Entity; TEAM_COUNT],
-    positions: [SimVec2; TEAM_COUNT],
-    task_index: usize,
+    world: TestWorld,
     unit_entities: Vec<hecs::Entity>,
     unit_teams: Vec<usize>,
     unit_ids: HashMap<hecs::Entity, u32>,
@@ -698,77 +685,28 @@ fn map_dimensions(map_scale: usize) -> (i32, i32) {
     match map_scale {
         1 => (960, 544),
         2 => (1360, 768),
-        4 => (BASE_WORLD_WIDTH, BASE_WORLD_HEIGHT),
+        4 => (1920, 1080),
         8 => (2720, 1528),
         _ => unreachable!("map scale is validated by the API"),
     }
 }
 
-fn scaled_coordinate(value: i32, actual_size: i32, base_size: i32) -> i32 {
-    ((value as f64 * actual_size as f64 / base_size as f64).round() as i32)
-        .clamp(0, actual_size)
-}
-
 fn create_state(total_units: usize, map_scale: usize) -> ServerState {
     let (world_width, world_height) = map_dimensions(map_scale);
-    let border = SimVec2::from_ints(world_width, world_height);
-    let mut game = Game::new(border);
-
-    for (min_x, min_y, max_x, max_y) in [
-        (944, 272, 976, 808),
-        (400, 528, 760, 552),
-        (1160, 528, 1520, 552),
-    ] {
-        let min = SimVec2::from_ints(
-            scaled_coordinate(min_x, world_width, BASE_WORLD_WIDTH),
-            scaled_coordinate(min_y, world_height, BASE_WORLD_HEIGHT),
-        );
-        let max = SimVec2::from_ints(
-            scaled_coordinate(max_x, world_width, BASE_WORLD_WIDTH),
-            scaled_coordinate(max_y, world_height, BASE_WORLD_HEIGHT),
-        );
-        game.map.fill_rect(min, max, Tile::Wall);
-    }
-
-    let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
-    let units_per_team = i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32");
+    let world = TestWorld::new(Config {
+        width: world_width,
+        height: world_height,
+        units_per_team: i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32"),
+    });
     let mut unit_entities = Vec::with_capacity(total_units);
     let mut unit_teams = Vec::with_capacity(total_units);
     let mut unit_ids = HashMap::with_capacity(total_units);
-    let spacing = s!(4);
-    let width = units_per_team.isqrt();
-    let height = units_per_team / width;
-    let block_center = SimVec2::from_ints(width - 1, height - 1) * spacing / s!(2);
-    let pos = SimVec2::from_ints(
-        scaled_coordinate(240, world_width, BASE_WORLD_WIDTH),
-        scaled_coordinate(240, world_height, BASE_WORLD_HEIGHT),
-    );
-    let positions = [
-        pos,
-        border - pos,
-        SimVec2::new(pos.x, border.y - pos.y),
-        SimVec2::new(border.x - pos.x, pos.y),
-    ];
-
-    for team in 0..TEAM_COUNT {
-        for i in 0..units_per_team {
-            let position = SimVec2::from_ints(i % width, i / width) * spacing - block_center
-                + positions[team];
-            let entity = game.spawn_unit(position, TeamMember(teams[team]));
-            let id = unit_entities.len() as u32;
+    for (team, units) in world.units.iter().enumerate() {
+        for &entity in units {
+            unit_ids.insert(entity, unit_entities.len() as u32);
             unit_entities.push(entity);
             unit_teams.push(team);
-            unit_ids.insert(entity, id);
         }
-    }
-
-    // Match the desktop demo's first F1 task cycle.
-    for team in 0..TEAM_COUNT {
-        game.queue_next_command(Command::SetTeamTask {
-            team: teams[team],
-            destination: positions[TASK_ROTATIONS[1][team]],
-        })
-        .expect("queue initial team task");
     }
 
     eprintln!(
@@ -776,10 +714,7 @@ fn create_state(total_units: usize, map_scale: usize) -> ServerState {
         unit_entities.len(), world_width, world_height
     );
     ServerState {
-        game,
-        teams,
-        positions,
-        task_index: 1,
+        world,
         unit_entities,
         unit_teams,
         unit_ids,
@@ -790,7 +725,7 @@ fn create_state(total_units: usize, map_scale: usize) -> ServerState {
 }
 
 fn snapshot_json(state: &mut ServerState) -> String {
-    let tiles = &state.game.map.tiles;
+    let tiles = &state.world.game.map.tiles;
     let dimensions = tiles.get_size();
     let mut walls = String::with_capacity(tiles.get_tile_count());
     for tile in tiles {
@@ -799,6 +734,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
 
     let mut units = Vec::with_capacity(state.unit_entities.len());
     for (entity, position) in state
+        .world
         .game
         .entities
         .query_mut::<(hecs::Entity, &Position)>()
@@ -821,7 +757,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
     let _ = write!(
         json,
         "{{\"tick\":{},\"width\":{},\"height\":{},\"worldWidth\":{},\"worldHeight\":{},\"stats\":{{\"simTps\":{:.2},\"tickAvgMs\":{:.3},\"tickPeakMs\":{:.3}}},\"walls\":\"{}\",\"units\":[",
-        state.game.current_tick(),
+        state.world.game.current_tick(),
         dimensions.x,
         dimensions.y,
         state.world_width,
@@ -959,6 +895,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let ids = ids_field(body)?;
             let units = selected_entities(&state, team, &ids);
             state
+                .world
                 .game
                 .queue_next_command(Command::Order {
                     units,
@@ -969,18 +906,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/cycle" => {
-            state.task_index = (state.task_index + 1) % TEAM_COUNT;
-            for team in 0..TEAM_COUNT {
-                let team_entity = state.teams[team];
-                let destination = state.positions[TASK_ROTATIONS[state.task_index][team]];
-                state
-                    .game
-                    .queue_next_command(Command::SetTeamTask {
-                        team: team_entity,
-                        destination,
-                    })
-                    .map_err(|error| error.to_string())?;
-            }
+            state.world.cycle_tasks();
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/tile" => {
@@ -991,6 +917,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 Tile::Open
             };
             state
+                .world
                 .game
                 .queue_next_command(Command::SetTile { position, tile })
                 .map_err(|error| error.to_string())?;
@@ -1004,6 +931,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let ids = ids_field(body)?;
             let units = selected_entities(&state, team, &ids);
             state
+                .world
                 .game
                 .queue_next_command(Command::ClearOrders { units })
                 .map_err(|error| error.to_string())?;
@@ -1103,7 +1031,10 @@ fn main() -> std::io::Result<()> {
         }
     }
 
-    let state = Arc::new(Mutex::new(create_state(DEFAULT_UNIT_COUNT, DEFAULT_MAP_SCALE)));
+    let state = Arc::new(Mutex::new(create_state(
+        Config::default().units_per_team as usize * TEAM_COUNT,
+        DEFAULT_MAP_SCALE,
+    )));
     let simulation_state = Arc::clone(&state);
     thread::spawn(move || {
         let tick_duration = Duration::from_secs_f64(1.0 / TICKS_PER_SECOND as f64);
@@ -1112,7 +1043,7 @@ fn main() -> std::io::Result<()> {
             match simulation_state.lock() {
                 Ok(mut state) => {
                     let tick_started = Instant::now();
-                    state.game.update();
+                    state.world.game.update();
                     state.metrics.record_tick(tick_started.elapsed());
                 }
                 Err(_) => return,

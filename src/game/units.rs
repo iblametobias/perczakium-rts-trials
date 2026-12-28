@@ -1,4 +1,4 @@
-use crate::{s, sim_math::*};
+use crate::sim_math::*;
 use std::collections::VecDeque;
 
 use super::OrderId;
@@ -68,39 +68,11 @@ pub(super) enum PostPhase {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Collider {
-    pub(super) radius: SimScalar,
+    pub(crate) radius: SimScalar,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-pub struct Thrust(pub(super) SimScalar);
+pub struct Thrust(pub(crate) SimScalar);
 
 #[derive(Default, Debug, Clone, Copy)]
-pub struct Resistance(pub(super) SimScalar);
-
-// Original acceleration law: -ln(1 - 0.95) / 0.5 = 2 ln(20).
-// Precomputed decimal constant, quantized directly to Q48.16.
-const TEST_UNIT_MASS: Mass = Mass(s!(1));
-pub(super) const TEST_UNIT_SPEED: SimScalar = s!(20);
-const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
-pub(super) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
-
-pub(super) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityBuilder {
-    let mut builder = hecs::EntityBuilder::new();
-    builder
-        .add(Unit)
-        .add_bundle(KineticBody {
-            c_position: Position(pos),
-            p_position: PreviousPosition(pos),
-            c_velocity: Velocity::default(),
-            mass: TEST_UNIT_MASS,
-        })
-        .add(TEST_UNIT_COLLIDER)
-        .add(Tasks::default())
-        .add_bundle((
-            Thrust(TEST_UNIT_RESISTANCE.strict_mul(TEST_UNIT_SPEED)),
-            Resistance(TEST_UNIT_RESISTANCE),
-        ))
-        .add(team);
-
-    builder
-}
+pub struct Resistance(pub(crate) SimScalar);

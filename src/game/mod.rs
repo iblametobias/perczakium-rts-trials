@@ -14,6 +14,7 @@ mod units;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::{
+    example::test_unit_builder,
     map::{FlowField, Map, Tile},
     profiler::Profiler,
     spatial_index::SpacialIndex,
@@ -22,7 +23,6 @@ use crate::{
 use flow::FlowBatch;
 use orders::Order;
 use physics::GRID_CELL_SIZE;
-use units::test_unit_builder;
 
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};

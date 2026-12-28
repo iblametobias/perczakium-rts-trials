@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod example;
 pub mod game;
 pub mod grid;
 pub mod map;
