@@ -16,7 +16,6 @@ use perczakium_rts_trials::{
 
 const BASE_WORLD_WIDTH: i32 = 1920;
 const BASE_WORLD_HEIGHT: i32 = 1080;
-const TILE_SIZE: i32 = 8;
 const TEAM_COUNT: usize = 4;
 const DEFAULT_UNIT_COUNT: usize = 10_000;
 const DEFAULT_MAP_SCALE: usize = 4;

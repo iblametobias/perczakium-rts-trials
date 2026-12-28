@@ -51,7 +51,7 @@ async fn main() {
     let mut currently_selected = None;
     let mut selection = Selection::default();
 
-    let team_unit_count = 50i32.pow(2);
+    let team_unit_count = 20i32.pow(2);
     let team_unit_spacing = s!(4);
     let mut spawn_block = |team: usize, center: SimVec2| {
         let width = team_unit_count.isqrt();

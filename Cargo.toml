@@ -12,5 +12,19 @@ fixed = "1.32"
 # renet = "2.0.0"
 # serde_json = "1.0.151"
 
+[profile.dev]
+opt-level = 3
+
 [profile.release]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+lto = "fat"
+codegen-units = 4
+strip = true
+
+[profile.profiling]
+inherits = "release"
 debug = true
+strip = false
