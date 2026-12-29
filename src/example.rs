@@ -52,6 +52,8 @@ const WALLS: [(i32, i32, i32, i32); 3] = [
 /// Distance of each team's spawn from its corner, on the base map
 const SPAWN_INSET: i32 = 240;
 const UNIT_SPACING: SimScalar = s!(4);
+/// Teams that fight each other in the opening battle: the top two, the bottom two
+const BATTLES: [[usize; 2]; 2] = [[0, 3], [2, 1]];
 /// Which team's spawn each team heads for, one row per task
 const TASK_ROTATIONS: [[usize; TEAM_COUNT]; TEAM_COUNT] =
     [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
@@ -80,6 +82,8 @@ pub struct TestWorld {
     /// Each team's units, in spawn order
     pub units: [Vec<hecs::Entity>; TEAM_COUNT],
     spawns: [SimVec2; TEAM_COUNT],
+    /// Where each team is sent to fight
+    front: [SimVec2; TEAM_COUNT],
     task: usize,
 }
 
@@ -129,28 +133,42 @@ impl TestWorld {
                 .collect()
         });
 
+        // both teams of a pair are sent to the same point, so they run into each other
+        let mut front = spawns;
+        for [left, right] in BATTLES {
+            let middle = SimVec2::new(border.x / s!(2), spawns[left].y);
+            front[left] = middle;
+            front[right] = middle;
+        }
+
         let mut world = Self {
             game,
             border,
             teams,
             units,
             spawns,
+            front,
             task: 0,
         };
-        world.cycle_tasks();
+        world.send_teams();
         world
     }
 
-    /// Sends every team on to its next target
+    /// Sends every team on to its next target: the battle, then each rotation
     pub fn cycle_tasks(&mut self) {
-        self.task = (self.task + 1) % TASK_ROTATIONS.len();
+        self.task = (self.task + 1) % (TASK_ROTATIONS.len() + 1);
+        self.send_teams();
+    }
 
-        for (team, target) in self.teams.into_iter().zip(TASK_ROTATIONS[self.task]) {
+    fn send_teams(&mut self) {
+        let destinations = match self.task.checked_sub(1) {
+            None => self.front,
+            Some(rotation) => TASK_ROTATIONS[rotation].map(|target| self.spawns[target]),
+        };
+
+        for (team, destination) in self.teams.into_iter().zip(destinations) {
             self.game
-                .queue_next_command(Command::SetTeamTask {
-                    team,
-                    destination: self.spawns[target],
-                })
+                .queue_next_command(Command::SetTeamTask { team, destination })
                 .expect("queue team task");
         }
     }
