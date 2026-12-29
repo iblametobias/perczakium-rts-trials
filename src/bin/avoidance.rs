@@ -22,7 +22,7 @@ use std::{
 };
 
 use perczakium_rts_trials::{
-    game::{Command, CrowdParams, Game, Position, TeamMember},
+    game::{Command, CrowdParams, Game, Position, TeamMember, Weapons},
     map::Tile,
     s,
     sim_math::{SimScalar, SimVec2},
@@ -165,7 +165,12 @@ fn run(name: &str, seed: i32, crowd: CrowdParams) -> Result {
         let goal = SimVec2::from_ints(goal.0, goal.1);
         for i in 0..count {
             let pos = center + SimVec2::from_ints(i % width, i / width) * s!(4) - half;
-            units.push((game.spawn_unit(pos, TeamMember(team)), goal));
+            let unit = game.spawn_unit(pos, TeamMember(team));
+            // movement only: nobody dies mid-benchmark
+            game.entities
+                .remove_one::<Weapons>(unit)
+                .expect("unit weapons");
+            units.push((unit, goal));
         }
         game.queue_next_command(Command::SetTeamTask {
             team,

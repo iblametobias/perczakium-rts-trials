@@ -2,8 +2,8 @@
 
 use crate::{
     game::{
-        Collider, Command, Game, KineticBody, Mass, Position, PreviousPosition, Resistance, Tasks,
-        TeamMember, Thrust, Unit, Velocity,
+        Attack, Collider, Command, Game, Health, KineticBody, Mass, Position, PreviousPosition,
+        Ranged, Resistance, Tasks, TeamMember, Thrust, Unit, Velocity, Weapons,
     },
     map::Tile,
     s,
@@ -16,6 +16,27 @@ const TEST_UNIT_MASS: Mass = Mass(s!(1));
 pub(crate) const TEST_UNIT_SPEED: SimScalar = s!(20);
 const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
 pub(crate) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
+
+const TEST_UNIT_HEALTH: Health = Health::full(s!(100));
+const TEST_UNIT_WEAPONS: Weapons = Weapons::new(
+    Some(Attack {
+        damage: s!(8),
+        reload: 10,
+        min_range: s!(0),
+        range: s!(1),
+    }),
+    Some(Ranged {
+        attack: Attack {
+            damage: s!(5),
+            reload: 30,
+            min_range: s!(4),
+            range: s!(40),
+        },
+        speed: s!(80),
+        radius: s!(0.4),
+        ttl: 12,
+    }),
+);
 
 pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityBuilder {
     let mut builder = hecs::EntityBuilder::new();
@@ -33,7 +54,9 @@ pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityB
             Thrust(TEST_UNIT_RESISTANCE.strict_mul(TEST_UNIT_SPEED)),
             Resistance(TEST_UNIT_RESISTANCE),
         ))
-        .add(team);
+        .add(team)
+        .add(TEST_UNIT_HEALTH)
+        .add(TEST_UNIT_WEAPONS);
 
     builder
 }

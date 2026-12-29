@@ -13,7 +13,7 @@ use crate::{
     presentation::to_screen,
 };
 
-use super::{Collider, Game, Position, PreviousPosition, TeamMember};
+use super::{Collider, Game, Health, Position, PreviousPosition, TeamMember};
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
 const SELECTION_COLOR: color::Color = color::GREEN;
@@ -71,6 +71,30 @@ impl Renderer {
             let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
 
             draw_disc(circle, p, col.radius.to_num::<f32>() * camera.zoom, color);
+        }
+
+        for shot in game.projectiles() {
+            let p = camera
+                .to_screen_position(to_screen(shot.previous).lerp(to_screen(shot.position), alpha));
+            let r = (shot.radius.to_num::<f32>() * camera.zoom).max(1.0);
+            draw_disc(circle, p, r, color::YELLOW);
+        }
+
+        // only the wounded get a bar, over everything else
+        for (pos, prev, col, health) in game
+            .entities
+            .query::<(&Position, &PreviousPosition, &Collider, &Health)>()
+            .iter()
+        {
+            if health.current >= health.max {
+                continue;
+            }
+            let r = col.radius.to_num::<f32>() * camera.zoom;
+            let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
+            let left = health.current.to_num::<f32>() / health.max.to_num::<f32>();
+            let (x, y, w, h) = (p.x - r, p.y - r - 4.0, 2.0 * r, 2.0);
+            shapes::draw_rectangle(x, y, w, h, color::DARKGRAY);
+            shapes::draw_rectangle(x, y, w * left, h, color::GREEN);
         }
     }
 }

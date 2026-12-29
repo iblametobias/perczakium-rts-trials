@@ -9,7 +9,7 @@ use std::{
 
 use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{Command, Position},
+    game::{Command, Health, Position},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -126,11 +126,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
     }
 
     let mut units = Vec::with_capacity(state.unit_entities.len());
-    for (entity, position) in state
+    for (entity, position, health) in state
         .world
         .game
         .entities
-        .query_mut::<(hecs::Entity, &Position)>()
+        .query_mut::<(hecs::Entity, &Position, Option<&Health>)>()
     {
         let Some(&id) = state.unit_ids.get(&entity) else {
             continue;
@@ -141,6 +141,10 @@ fn snapshot_json(state: &mut ServerState) -> String {
             team,
             position.0.x.to_num::<f32>(),
             position.0.y.to_num::<f32>(),
+            // sent for the wounded only
+            health
+                .filter(|h| h.current < h.max)
+                .map(|h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
         ));
     }
     units.sort_unstable_by_key(|unit| unit.0);
@@ -160,11 +164,24 @@ fn snapshot_json(state: &mut ServerState) -> String {
         state.metrics.tick_peak_ms,
         walls
     );
-    for (index, (id, team, x, y)) in units.into_iter().enumerate() {
+    for (index, (id, team, x, y, health)) in units.into_iter().enumerate() {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[{id},{team},{x:.3},{y:.3}]");
+        let _ = write!(json, "[{id},{team},{x:.3},{y:.3}");
+        if let Some(health) = health {
+            let _ = write!(json, ",{health:.2}");
+        }
+        json.push(']');
+    }
+    json.push_str("],\"shots\":[");
+    for (index, shot) in state.world.game.projectiles().iter().enumerate() {
+        if index != 0 {
+            json.push(',');
+        }
+        let x = shot.position.x.to_num::<f32>();
+        let y = shot.position.y.to_num::<f32>();
+        let _ = write!(json, "[{x:.3},{y:.3}]");
     }
     json.push_str("]}");
     json

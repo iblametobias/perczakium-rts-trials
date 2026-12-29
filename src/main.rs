@@ -101,6 +101,7 @@ async fn main() {
         update_manager.update(|| {
             scene.game.update();
         });
+        selection.retain_alive(&scene.game);
         update_manager.draw_profiler();
 
         // left click or drag selects: shift adds, ctrl removes
