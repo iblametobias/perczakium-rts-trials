@@ -15,6 +15,18 @@
 | `V` (hold) | Erase walls under the cursor |
 | `Escape`/`Quit` | Exit and print profiler statistics |
 
+## Multiplayer
+
+Deterministic lockstep over `renet`: the host's server thread stamps commands into 20 TPS ticks, every peer simulates them, and state hashes are compared every 20 ticks.
+
+```sh
+cargo run --release -- --host 2            # waits for 2 players, host included (1-4)
+cargo run --release -- --join 192.168.1.10 # UDP 5000 by default
+cargo run --release --bin server -- 2      # headless relay instead of --host, both players --join
+```
+
+Everyone needs the same build. Each player controls one team; walls are shared and `F1` is disabled. There is no encryption or authentication (LAN or VPN only), and no rejoining.
+
 ## Formations
 
 A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.

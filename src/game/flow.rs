@@ -1,8 +1,7 @@
 use crate::{s, sim_math::*};
 use std::{
     hash::{Hash, Hasher},
-    sync::{Arc, mpsc},
-    time::Duration,
+    sync::{Arc, OnceLock, mpsc},
 };
 
 use crate::map::{FlowField, LOAD_SCALE, Map};
@@ -88,6 +87,20 @@ impl CrowdParams {
     }
 }
 
+/// Flow fields get their own threads. In the global pool a long field build holds
+/// up the parallel steering and collisions of the tick that is running
+fn flow_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 2).max(1))
+            .thread_name(|i| format!("flow-{i}"))
+            .build()
+            .expect("flow field thread pool")
+    })
+}
+
 /// Owns everything it reads, so it can run while the game moves on
 struct FlowJob {
     order: OrderId,
@@ -164,20 +177,7 @@ impl Game {
 
         let fields = batch.fields.try_recv().unwrap_or_else(|_| {
             self.waits += 1;
-            // If update is running inside a Rayon pool, let its queued job
-            // make progress even when the pool has only one worker.
-            if rayon::current_thread_index().is_none() {
-                batch.fields.recv().expect("flow field job died")
-            } else {
-                loop {
-                    rayon::yield_now();
-                    match batch.fields.recv_timeout(Duration::from_millis(1)) {
-                        Ok(fields) => break fields,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("flow field job died"),
-                    }
-                }
-            }
+            batch.fields.recv().expect("flow field job died")
         });
         self.batches += 1;
 
@@ -230,7 +230,7 @@ impl Game {
         let input_hash = hash.finish();
 
         let (sender, fields) = mpsc::channel();
-        rayon::spawn(move || {
+        flow_pool().spawn(move || {
             let built = jobs
                 .into_par_iter()
                 .map(|job| {

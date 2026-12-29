@@ -1,13 +1,59 @@
+use std::net::{SocketAddr, ToSocketAddrs};
+
 use macroquad::{color::colors, input, math::Vec2, text};
 use perczakium_rts_trials::{
     camera::Camera,
-    example::{Config, TestWorld},
-    game::{Command, Renderer},
+    example::{Config, TEAM_COUNT, TestWorld},
+    game::{Command, Game, Renderer},
     map::Tile,
+    net::{Client, DEFAULT_PORT, Server},
     presentation::{to_screen, to_sim},
     selection::{SelectMode, Selection},
     update_manager::UpdateManager,
 };
+
+const USAGE: &str = "usage: [--host [players] | --join address[:port]]";
+
+/// `--host` also returns the server, which stops when dropped
+fn connect() -> Result<(Option<Server>, Option<Client>), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => Ok((None, None)),
+        ["--host", rest @ ..] if rest.len() <= 1 => {
+            let players = rest.first().map_or(Ok(2), |n| n.parse()).ok();
+            let players = players
+                .filter(|n| (1..=TEAM_COUNT).contains(n))
+                .ok_or(USAGE)?;
+            let server = Server::spawn(
+                ([0, 0, 0, 0], DEFAULT_PORT).into(),
+                players,
+                Config::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            let client = Client::connect(([127, 0, 0, 1], DEFAULT_PORT).into())?;
+            Ok((Some(server), Some(client)))
+        }
+        ["--join", address] => {
+            let address = address
+                .to_socket_addrs()
+                .or_else(|_| (*address, DEFAULT_PORT).to_socket_addrs())
+                .map_err(|e| e.to_string())?
+                .find(SocketAddr::is_ipv4)
+                .ok_or("no IPv4 address")?;
+            Ok((None, Some(Client::connect(address)?)))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// Online, a command goes through the server instead of straight into the game
+fn issue(net: &mut Option<Client>, game: &mut Game, command: Command) {
+    match net {
+        Some(client) => client.send_command(&command),
+        None => game.queue_next_command(command).expect("queue command"),
+    }
+}
 
 #[macroquad::main("RTS Trials")]
 async fn main() {
@@ -17,7 +63,33 @@ async fn main() {
     let mut display_size = Vec2::ZERO;
     let mut fullscreen = false;
 
-    let mut scene = TestWorld::new(Config::default());
+    let (_server, mut net) = match connect() {
+        Ok(session) => session,
+        Err(error) => return eprintln!("{error}"),
+    };
+
+    let mut config = Config::default();
+    let mut player = None;
+    if let Some(client) = &mut net {
+        loop {
+            if input::is_quit_requested() | input::is_key_pressed(input::KeyCode::Escape) {
+                return;
+            }
+            if let Err(error) = client.poll().and_then(|()| client.flush()) {
+                return eprintln!("connection failed: {error}");
+            }
+            if let Some(start) = client.start() {
+                config = start.config;
+                player = Some(start.player);
+                break;
+            }
+            text::draw_text("Waiting for players...", 22.0, 40.0, 30.0, colors::WHITE);
+            macroquad::window::next_frame().await
+        }
+    }
+    let mut net_error = None;
+
+    let mut scene = TestWorld::new(config);
     let map_border = to_screen(scene.border);
     let mut renderer = Renderer::default();
     let mut camera = Camera::new(map_border / 2.0);
@@ -29,7 +101,7 @@ async fn main() {
 
     let mut update_manager = UpdateManager::new();
 
-    let mut currently_selected = None;
+    let mut currently_selected = player;
     let mut selection = Selection::default();
 
     let unit_count = scene
@@ -72,13 +144,17 @@ async fn main() {
             (input::KeyCode::Key4, Some(3)),
             (input::KeyCode::Key0, None),
         ] {
-            if input::is_key_pressed(key) && currently_selected != team {
+            if player.is_none() && input::is_key_pressed(key) && currently_selected != team {
                 currently_selected = team;
                 selection.clear();
             }
         }
 
-        if input::is_key_pressed(input::KeyCode::F1) {
+        if net_error.is_none() {
+            net_error = net.as_mut().and_then(|client| client.poll().err());
+        }
+
+        if player.is_none() && input::is_key_pressed(input::KeyCode::F1) {
             scene.cycle_tasks();
         }
 
@@ -88,19 +164,21 @@ async fn main() {
             (input::KeyCode::V, Tile::Open),
         ] {
             if input::is_key_down(key) {
-                scene
-                    .game
-                    .queue_next_command(Command::SetTile {
-                        position: to_sim(camera.to_world_position(input::mouse_position().into())),
-                        tile,
-                    })
-                    .expect("queue tile edit");
+                let position = to_sim(camera.to_world_position(input::mouse_position().into()));
+                issue(
+                    &mut net,
+                    &mut scene.game,
+                    Command::SetTile { position, tile },
+                );
             }
         }
 
-        update_manager.update(|| {
-            scene.game.update();
-        });
+        match &mut net {
+            Some(client) => update_manager.update_buffered(client.ready(), || {
+                client.step(&mut scene);
+            }),
+            None => update_manager.update(|| scene.game.update()),
+        }
         selection.retain_alive(&scene.game);
         update_manager.draw_profiler();
 
@@ -131,21 +209,19 @@ async fn main() {
             }
             if input::is_mouse_button_pressed(input::MouseButton::Right) {
                 let units = selection.recipients(&mut scene.game, team);
-                scene
-                    .game
-                    .queue_next_command(Command::Order {
+                issue(
+                    &mut net,
+                    &mut scene.game,
+                    Command::Order {
                         units,
                         destination: to_sim(world),
                         append: shift,
-                    })
-                    .expect("queue order");
+                    },
+                );
             }
             if input::is_key_pressed(input::KeyCode::E) {
                 let units = selection.recipients(&mut scene.game, team);
-                scene
-                    .game
-                    .queue_next_command(Command::ClearOrders { units })
-                    .expect("queue clear orders");
+                issue(&mut net, &mut scene.game, Command::ClearOrders { units });
             }
         }
 
@@ -174,6 +250,17 @@ async fn main() {
             &selection.units,
         );
         selection.draw_box(Vec2::from(input::mouse_position()), &camera);
+
+        if net_error.is_none() {
+            net_error = net.as_mut().and_then(|client| client.flush().err());
+        }
+        let warning = net_error.clone().or_else(|| {
+            let tick = net.as_ref()?.desync?;
+            Some(format!("DESYNC at tick {tick}"))
+        });
+        if let Some(warning) = warning {
+            text::draw_text(&warning, 12.0, 48.0, 24.0, colors::RED);
+        }
 
         macroquad::window::next_frame().await
     }

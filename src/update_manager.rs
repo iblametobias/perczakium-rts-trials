@@ -42,6 +42,27 @@ impl UpdateManager {
         self.accumulator -= TICK_TIME;
     }
 
+    /// Like `update`, for ticks that arrive from outside: `ready` are waiting.
+    /// Runs extra ticks to catch up when more than a small buffer piles up.
+    pub fn update_buffered(&mut self, mut ready: usize, mut update: impl FnMut()) {
+        const BUFFER: usize = 3;
+        const MAX_PER_FRAME: usize = 4;
+
+        self.accumulator += self.last_update.elapsed();
+        self.last_update = Instant::now();
+
+        for _ in 0..MAX_PER_FRAME {
+            if ready == 0 || (self.accumulator < TICK_TIME && ready <= BUFFER) {
+                break;
+            }
+            self.profiler.measure_tick(&mut update);
+            self.accumulator = self.accumulator.saturating_sub(TICK_TIME);
+            ready -= 1;
+        }
+        // waiting on the network must not turn into a fast-forward later
+        self.accumulator = self.accumulator.min(TICK_TIME);
+    }
+
     /// Draws the profiler overlay
     pub fn draw_profiler(&mut self) {
         if self.text_update.elapsed() > Duration::from_millis(200) {

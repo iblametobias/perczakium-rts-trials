@@ -20,7 +20,7 @@
 9. [ ] Health bars
 
 ## Multiplayer
-10. [ ] Lockstep over `renet`
+10. [x] Lockstep over `renet`
 
 ## Backlog
 11. [ ] Unit types with different speed and size
