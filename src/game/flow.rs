@@ -131,6 +131,30 @@ impl Game {
         (self.batches, self.waits)
     }
 
+    /// False while the batch due on the next tick is still being built. A caller
+    /// that waits for this never blocks in `update`
+    pub fn can_update(&mut self) -> bool {
+        let Some(batch) = &mut self.batch else {
+            return true;
+        };
+        if batch.apply_tick != self.tick + 1 {
+            return true;
+        }
+
+        match batch.fields.try_recv() {
+            Ok(built) => {
+                // put it back for `apply_batch`
+                let (sender, fields) = mpsc::channel();
+                let _ = sender.send(built);
+                batch.fields = fields;
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            // `apply_batch` reports the dead job
+            Err(mpsc::TryRecvError::Disconnected) => true,
+        }
+    }
+
     fn request(&mut self, id: OrderId) {
         if !self.pending.contains(&id) {
             self.pending.push_back(id);
@@ -347,7 +371,8 @@ mod tests {
             crate::map::Tile::Wall,
         );
         let along = CrowdParams::default().weight(Some(SimVec2::X), SimVec2::X * TEST_UNIT_SPEED);
-        let against = CrowdParams::default().weight(Some(SimVec2::X), -SimVec2::X * TEST_UNIT_SPEED);
+        let against =
+            CrowdParams::default().weight(Some(SimVec2::X), -SimVec2::X * TEST_UNIT_SPEED);
 
         // same number of units in both gaps, and the sides swapped to rule out tie breaks
         for (upper, lower, down) in [(along, against, false), (against, along, true)] {

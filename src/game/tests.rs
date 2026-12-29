@@ -74,6 +74,36 @@ fn late_field_is_waited_for() {
 }
 
 #[test]
+fn unfinished_field_can_be_waited_out() {
+    let start = vec2(s!(160.0), s!(160.0));
+    let (mut game, team, unit) = one_unit(vec2(s!(320.0), s!(320.0)), start);
+    game.set_task(vec2(s!(300.0), s!(160.0)), team);
+    game.update();
+
+    // hold the result back until the test releases it
+    let real = game.batch.take().unwrap();
+    let built = real.fields.recv().unwrap();
+    let (sender, fields) = mpsc::channel();
+    game.batch = Some(FlowBatch {
+        apply_tick: real.apply_tick,
+        input_hash: real.input_hash,
+        fields,
+    });
+
+    for _ in 1..APPLY_DELAY {
+        assert!(game.can_update());
+        game.update();
+    }
+    assert!(!game.can_update());
+    sender.send(built).unwrap();
+    // asking twice must not lose the result
+    assert!(game.can_update());
+    assert!(game.can_update());
+    assert!(step(&mut game, unit).x > start.x);
+    assert_eq!(game.flow_batch_stats(), (1, 0));
+}
+
+#[test]
 fn cancelled_order_never_applies() {
     let start = vec2(s!(160.0), s!(160.0));
     let (mut game, team, unit) = one_unit(vec2(s!(320.0), s!(320.0)), start);

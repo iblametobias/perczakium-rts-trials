@@ -97,8 +97,11 @@ impl Client {
         self.send(ClientMessage::Command(command.clone()));
     }
 
-    /// Simulates the next tick, if the server has sent it
+    /// Simulates the next tick, if the server has sent it and its flow fields are built
     pub fn step(&mut self, scene: &mut TestWorld) -> bool {
+        if !scene.game.can_update() {
+            return false;
+        }
         let Some(frame) = self.frames.pop_front() else {
             return false;
         };

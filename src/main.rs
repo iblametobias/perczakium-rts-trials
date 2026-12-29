@@ -174,9 +174,9 @@ async fn main() {
         }
 
         match &mut net {
-            Some(client) => update_manager.update_buffered(client.ready(), || {
-                client.step(&mut scene);
-            }),
+            Some(client) => {
+                update_manager.update_buffered(client.ready(), || client.step(&mut scene))
+            }
             None => update_manager.update(|| scene.game.update()),
         }
         selection.retain_alive(&scene.game);

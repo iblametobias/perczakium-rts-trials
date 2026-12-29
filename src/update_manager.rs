@@ -44,7 +44,8 @@ impl UpdateManager {
 
     /// Like `update`, for ticks that arrive from outside: `ready` are waiting.
     /// Runs extra ticks to catch up when more than a small buffer piles up.
-    pub fn update_buffered(&mut self, mut ready: usize, mut update: impl FnMut()) {
+    /// `update` returns false if it could not run a tick yet.
+    pub fn update_buffered(&mut self, mut ready: usize, mut update: impl FnMut() -> bool) {
         const BUFFER: usize = 3;
         const MAX_PER_FRAME: usize = 4;
 
@@ -55,7 +56,11 @@ impl UpdateManager {
             if ready == 0 || (self.accumulator < TICK_TIME && ready <= BUFFER) {
                 break;
             }
-            self.profiler.measure_tick(&mut update);
+            let start = Instant::now();
+            if !update() {
+                break;
+            }
+            self.profiler.record_tick(start.elapsed());
             self.accumulator = self.accumulator.saturating_sub(TICK_TIME);
             ready -= 1;
         }
