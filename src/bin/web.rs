@@ -9,7 +9,7 @@ use std::{
 
 use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{Building, BuildingKind, BuildingType, Command, Health, Position, TeamMember, Unit},
+    game::{Building, BuildingKind, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -214,7 +214,9 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let x = b.min.x.to_num::<f32>();
         let y = b.min.y.to_num::<f32>();
         let producer = u8::from(matches!(b.kind, BuildingKind::Producer { .. }));
-        let _ = write!(json, "[{team},{x},{y},{producer}]");
+        let hp = b.health.current.to_num::<f32>();
+        let max_hp = b.health.max.to_num::<f32>();
+        let _ = write!(json, "[{team},{x},{y},{producer},{},{hp},{max_hp},{},{}]", b.id, b.tasks.len(), b.timer);
     }
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
     let _ = write!(
@@ -302,14 +304,6 @@ fn world_position(body: &str, world_width: i32, world_height: i32) -> Result<Sim
 }
 
 fn selected_entities(state: &ServerState, team: usize, ids: &[usize]) -> Vec<hecs::Entity> {
-    if ids.is_empty() {
-        return state
-            .unit_entities
-            .iter()
-            .zip(&state.unit_teams)
-            .filter_map(|(&entity, &unit_team)| (unit_team == team).then_some(entity))
-            .collect();
-    }
     ids.iter()
         .filter_map(|&id| {
             (state.unit_teams.get(id) == Some(&team))
@@ -382,7 +376,20 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("building footprint is blocked".to_owned());
             }
             let team = state.world.teams[team];
+            if state.world.game.resources(team) < kind.cost() { return Err("not enough resources".to_owned()); }
             state.world.game.queue_next_command(Command::PlaceBuilding { team, center, kind })
+                .map_err(|error| error.to_string())?;
+            Ok("{\"ok\":true}".to_owned())
+        }
+        "/api/building-task" => {
+            let team = integer_field(body, "team")?;
+            if team >= TEAM_COUNT { return Err("select a team first".to_owned()); }
+            let team = state.world.teams[team];
+            let building = u32::try_from(integer_field(body, "building")?).map_err(|_| "invalid building id".to_owned())?;
+            if !state.world.game.can_queue_building_task(team, building) {
+                return Err("building unavailable, population cap reached, or not enough resources".to_owned());
+            }
+            state.world.game.queue_next_command(Command::QueueBuildingTask { team, building, task: BuildingTask::MakeUnit })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }

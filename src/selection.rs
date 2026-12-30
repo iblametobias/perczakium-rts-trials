@@ -4,7 +4,7 @@ use macroquad::{color::Color, math::Vec2, shapes};
 
 use crate::{
     camera::Camera,
-    game::Game,
+    game::{BuildingId, Game},
     presentation::{to_sim, to_sim_scalar},
 };
 
@@ -29,6 +29,7 @@ struct Drag {
 #[derive(Default)]
 pub struct Selection {
     pub units: BTreeSet<hecs::Entity>,
+    pub building: Option<BuildingId>,
     drag: Option<Drag>,
 }
 
@@ -46,16 +47,20 @@ impl Selection {
         world: Vec2,
         zoom: f32,
         mode: SelectMode,
-    ) {
-        let Some(drag) = self.drag.take() else { return };
+    ) -> Option<hecs::Entity> {
+        let drag = self.drag.take()?;
 
-        let picked = if drag.screen.distance(screen) < DRAG_THRESHOLD {
-            game.unit_at(team, to_sim(world), to_sim_scalar(PICK_PIXELS / zoom))
-                .into_iter()
-                .collect()
-        } else {
+        let click = drag.screen.distance(screen) < DRAG_THRESHOLD;
+        let hit = if click { game.unit_at(team, to_sim(world), to_sim_scalar(PICK_PIXELS / zoom)) } else { None };
+        if click && hit.is_none() && mode == SelectMode::Replace {
+            self.units.clear();
+            self.building = game.building_at(team, to_sim(world));
+            return None;
+        }
+        let picked = if click { hit.into_iter().collect() } else {
             game.units_in(team, to_sim(drag.world), to_sim(world))
         };
+        self.building = None;
 
         match mode {
             SelectMode::Replace => self.units = picked.into_iter().collect(),
@@ -66,6 +71,17 @@ impl Selection {
                 }
             }
         }
+        hit
+    }
+
+    pub fn select_visible(&mut self, game: &mut Game, team: hecs::Entity, a: Vec2, b: Vec2, mode: SelectMode) {
+        let picked = game.units_in(team, to_sim(a), to_sim(b));
+        self.building = None;
+        match mode {
+            SelectMode::Replace => self.units = picked.into_iter().collect(),
+            SelectMode::Add => self.units.extend(picked),
+            SelectMode::Remove => for id in picked { self.units.remove(&id); },
+        }
     }
 
     pub fn cancel_drag(&mut self) {
@@ -74,22 +90,20 @@ impl Selection {
 
     pub fn clear(&mut self) {
         self.units.clear();
+        self.building = None;
         self.drag = None;
     }
 
     /// Forgets units that have died
     pub fn retain_alive(&mut self, game: &Game) {
         self.units.retain(|&unit| game.entities.contains(unit));
+        if self.building.is_some_and(|id| game.building(id).is_none()) { self.building = None; }
     }
 
-    /// Who an order goes to: the selection, or the whole team if nothing is selected
-    pub fn recipients(&mut self, game: &mut Game, team: hecs::Entity) -> Vec<hecs::Entity> {
+    /// Only explicitly selected units receive orders.
+    pub fn recipients(&mut self, game: &mut Game, _team: hecs::Entity) -> Vec<hecs::Entity> {
         self.retain_alive(game);
-        if self.units.is_empty() {
-            game.team_units(team)
-        } else {
-            self.units.iter().copied().collect()
-        }
+        self.units.iter().copied().collect()
     }
 
     pub fn draw_box(&self, screen: Vec2, camera: &Camera) {
@@ -135,6 +149,25 @@ mod tests {
     }
 
     #[test]
+    fn building_selection_and_visible_units_are_exclusive() {
+        use crate::game::BuildingType;
+        let mut game = Game::new(to_sim(vec2(320.0, 320.0)));
+        let team = game.spawn_team();
+        let other = game.spawn_team();
+        let near = game.spawn_unit(to_sim(vec2(20.0, 20.0)), TeamMember(team));
+        game.spawn_unit(to_sim(vec2(200.0, 200.0)), TeamMember(team));
+        game.spawn_unit(to_sim(vec2(30.0, 30.0)), TeamMember(other));
+        assert!(game.place_building(team, to_sim(vec2(64.0,64.0)), BuildingType::Producer.kind(20)));
+        let mut selection = Selection::default();
+        drag(&mut selection, &mut game, team, vec2(64.0,64.0), vec2(64.0,64.0), SelectMode::Replace);
+        assert_eq!(selection.building, Some(game.buildings()[0].id));
+        assert!(selection.recipients(&mut game, team).is_empty());
+        selection.select_visible(&mut game, team, Vec2::ZERO, vec2(100.0,100.0), SelectMode::Replace);
+        assert_eq!(selection.building, None);
+        assert_eq!(selection.recipients(&mut game, team), vec![near]);
+    }
+
+    #[test]
     fn click_box_add_and_remove() {
         let mut game = Game::new(to_sim(vec2(320.0, 320.0)));
         let team = game.spawn_team();
@@ -146,7 +179,7 @@ mod tests {
         let mut selection = Selection::default();
         let set = |units: &[hecs::Entity]| units.iter().copied().collect::<BTreeSet<_>>();
 
-        assert_eq!(selection.recipients(&mut game, team).len(), 3);
+        assert!(selection.recipients(&mut game, team).is_empty());
 
         // the closest unit of the controlled team, ignoring the enemy under the cursor
         drag(

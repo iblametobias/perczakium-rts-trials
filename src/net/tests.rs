@@ -6,7 +6,7 @@ use std::{
 use super::{Client, Server};
 use crate::{
     example::{Config, TestWorld},
-    game::{BuildingType, Command},
+    game::{BuildingKind, BuildingTask, BuildingType, Command},
     s,
     sim_math::SimVec2,
 };
@@ -45,6 +45,13 @@ fn two_peers_stay_identical() {
                             destination: SimVec2::new(s!(600) + s!(300) * player as i64, s!(300)),
                             append: false,
                         });
+                        // Queue the player's own producer, then try another team's producer.
+                        for owner in [player, (player + 1) % world.teams.len()] {
+                            let building = world.game.buildings().iter().find(|b| b.team == world.teams[owner] && matches!(b.kind, BuildingKind::Producer { .. })).unwrap().id;
+                            client.send_command(&Command::QueueBuildingTask {
+                                team: world.teams[player], building, task: BuildingTask::MakeUnit,
+                            });
+                        }
                         // Each peer places a building, plus a spoofed placement for another team.
                         client.send_command(&Command::PlaceBuilding {
                             team: world.teams[player],

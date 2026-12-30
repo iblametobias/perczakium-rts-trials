@@ -4,7 +4,7 @@ use macroquad::{color::colors, input, math::{Rect, Vec2}, shapes, text};
 use perczakium_rts_trials::{
     camera::Camera,
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{BuildingType, Command, Game, Renderer},
+    game::{BuildingKind, BuildingTask, BuildingType, Command, Game, Renderer},
     map::Tile,
     net::{Client, DEFAULT_PORT, Server},
     presentation::{to_screen, to_sim},
@@ -104,6 +104,7 @@ async fn main() {
     let mut currently_selected = player;
     let mut selection = Selection::default();
     let mut placement = None;
+    let mut last_click: Option<(f64, hecs::Entity, Vec2)> = None;
 
     let unit_count = scene
         .game
@@ -151,6 +152,7 @@ async fn main() {
                 currently_selected = team;
                 selection.clear();
                 placement = None;
+                last_click = None;
             }
         }
 
@@ -164,12 +166,18 @@ async fn main() {
 
         let mouse = Vec2::from(input::mouse_position());
         let buttons = build_buttons(display_size);
-        let over_build_ui = currently_selected.is_some() && buttons.iter().any(|(rect, _)| rect.contains(mouse));
+        let task_button = Rect::new((display_size.x - 300.0).max(0.0), (display_size.y - 100.0).max(0.0), 292.0, 40.0);
+        let selected_building = selection.building.and_then(|id| scene.game.building(id));
+        let producer_selected = selected_building.is_some_and(|b| matches!(b.kind, BuildingKind::Producer { .. }));
+        let building_panel = selected_building.is_some() && placement.is_none();
+        let over_task_ui = building_panel && task_button.contains(mouse);
+        let over_build_ui = currently_selected.is_some() && (over_task_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
         if currently_selected.is_some() && !cancel {
             for (key, kind) in [(input::KeyCode::G, BuildingType::Gatherer), (input::KeyCode::P, BuildingType::Producer)] {
                 if input::is_key_pressed(key) {
                     placement = Some(kind);
                     selection.cancel_drag();
+                    last_click = None;
                 }
             }
             if input::is_mouse_button_pressed(input::MouseButton::Left) {
@@ -177,6 +185,7 @@ async fn main() {
                     if rect.contains(mouse) {
                         placement = if placement == kind { None } else { kind };
                         selection.cancel_drag();
+                        last_click = None;
                     }
                 }
             }
@@ -228,9 +237,13 @@ async fn main() {
                     placement = None;
                 } else if !over_build_ui && input::is_mouse_button_pressed(input::MouseButton::Left) {
                     let center = to_sim(world);
-                    if scene.game.can_place_building(center) {
+                    if scene.game.resources(team) >= kind.cost() && scene.game.can_place_building(center) {
                         issue(&mut net, &mut scene.game, Command::PlaceBuilding { team, center, kind });
                     }
+                }
+            } else if over_task_ui && producer_selected && input::is_mouse_button_pressed(input::MouseButton::Left) {
+                if let Some(building) = selection.building && scene.game.can_queue_building_task(team, building) {
+                    issue(&mut net, &mut scene.game, Command::QueueBuildingTask { team, building, task: BuildingTask::MakeUnit });
                 }
             } else if !over_build_ui && !cancel {
                 if input::is_mouse_button_pressed(input::MouseButton::Left) {
@@ -245,11 +258,22 @@ async fn main() {
                         SelectMode::Replace
                     };
 
-                    selection.release(&mut scene.game, team, mouse, world, camera.zoom, mode);
+                    let hit = selection.release(&mut scene.game, team, mouse, world, camera.zoom, mode);
+                    let now = macroquad::time::get_time();
+                    if let Some(unit) = hit {
+                        let double = last_click.is_some_and(|(t, id, p)| id == unit && now - t <= 0.35 && mouse.distance(p) <= 16.0);
+                        if double {
+                            selection.select_visible(&mut scene.game, team,
+                                camera.to_world_position(Vec2::ZERO), camera.to_world_position(display_size), mode);
+                            last_click = None;
+                        } else {
+                            last_click = Some((now, unit, mouse));
+                        }
+                    } else { last_click = None; }
                 }
                 if input::is_mouse_button_pressed(input::MouseButton::Right) {
                     let units = selection.recipients(&mut scene.game, team);
-                    issue(
+                    if !units.is_empty() { issue(
                         &mut net,
                         &mut scene.game,
                         Command::Order {
@@ -257,11 +281,11 @@ async fn main() {
                             destination: to_sim(world),
                             append: shift,
                         },
-                    );
+                    ); }
                 }
                 if input::is_key_pressed(input::KeyCode::E) {
                     let units = selection.recipients(&mut scene.game, team);
-                    issue(&mut net, &mut scene.game, Command::ClearOrders { units });
+                    if !units.is_empty() { issue(&mut net, &mut scene.game, Command::ClearOrders { units }); }
                 }
             } else if input::is_mouse_button_released(input::MouseButton::Left) {
                 selection.cancel_drag();
@@ -271,7 +295,7 @@ async fn main() {
         if let Some(selected) = currently_selected {
             let color = team_colors[selected];
             let count = match selection.units.len() {
-                0 => "whole team".to_string(),
+                0 => selection.building.and_then(|id| scene.game.building(id)).map_or_else(|| "none".into(), |b| b.building_type().name().into()),
                 n => format!("{n} units"),
             };
             text::draw_text(
@@ -297,10 +321,26 @@ async fn main() {
             if let Some(kind) = placement {
                 if !over_build_ui {
                     let center = to_sim(camera.to_world_position(mouse));
-                    renderer.placement_preview(&scene.game, &camera, center, kind);
+                    renderer.placement_preview(&scene.game, &camera, center, kind, scene.game.resources(scene.teams[currently_selected.unwrap()]) >= kind.cost());
                 }
             }
             draw_build_buttons(&buttons, placement);
+            if placement.is_none() && let Some(b) = selection.building.and_then(|id| scene.game.building(id)) {
+                let p = camera.to_screen_position(to_screen(b.min));
+                let size = perczakium_rts_trials::game::Building::size().to_num::<f32>() * camera.zoom;
+                shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, colors::GREEN);
+                let r = task_button;
+                shapes::draw_rectangle(r.x, r.y, r.w, r.h, colors::DARKGRAY);
+                let label = match b.kind {
+                    BuildingKind::Producer { cost, .. } => {
+                        let label = if scene.game.can_queue_building_task(b.team, b.id) { "Make unit" } else { "Unavailable" };
+                        format!("{label} ({cost})   Queue: {}  {:.1}s", b.tasks.len(), b.timer as f32 / 20.0)
+                    },
+                    BuildingKind::Gatherer { amount, .. } => format!("Gatherer +{amount}   {:.1}s", b.timer as f32 / 20.0),
+                };
+                text::draw_text(&label, r.x + 7.0, r.y + 25.0, 18.0, colors::WHITE);
+                text::draw_text(&format!("HP: {:.0}/{:.0}", b.health.current.to_num::<f32>(), b.health.max.to_num::<f32>()), r.x, r.y - 5.0, 16.0, colors::WHITE);
+            }
         }
 
         if net_error.is_none() {
@@ -335,11 +375,11 @@ fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Optio
         shapes::draw_rectangle(r.x, r.y, r.w, r.h, fill);
         shapes::draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, colors::GRAY);
         let label = match kind {
-            Some(BuildingType::Gatherer) => "Gatherer (G)",
-            Some(BuildingType::Producer) => "Producer (P)",
+            Some(BuildingType::Gatherer) => "Gatherer 50 (G)",
+            Some(BuildingType::Producer) => "Producer 100 (P)",
             None => "Esc",
         };
-        text::draw_text(label, r.x + 7.0, r.y + 25.0, 18.0, colors::WHITE);
+        text::draw_text(label, r.x + 5.0, r.y + 25.0, 15.0, colors::WHITE);
     }
     if let Some(kind) = placement {
         let r = buttons[0].0;

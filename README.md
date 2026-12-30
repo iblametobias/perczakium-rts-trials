@@ -5,9 +5,11 @@
 | `1`/`2`/`3`/`4` | Control a team (switching clears the unit selection) |
 | `0` | Stop controlling a team |
 | `Left Click` / drag | Select a unit or all units in a box |
+| Double-click a friendly unit | Select all friendly units visible on screen |
+| Click a friendly building | Select it and open its task panel |
 | `Shift` + select | Add to the selection |
 | `Ctrl` + select | Remove from the selection |
-| `Right Click` | Order the selection, or the whole team if nothing is selected |
+| `Right Click` | Order selected units only |
 | `Shift` + `Right Click` | Queue the order after the current ones |
 | `E` | Clear the queue and stop |
 | `F1` | Cycle team targets |
@@ -40,9 +42,9 @@ Everyone needs the same build. Each player controls one team; walls are shared a
 
 ## Buildings
 
-Each team in the demo starts with two buildings. The gatherer (square mark) adds 25 resources every 5 s. The producer (round mark) spends 10 and builds a unit in 2 s, up to twice the starting team size. Built units appear idle next to the producer. Buildings are solid like walls, cannot be erased and take no damage.
+Each team starts with 150 resources and two free buildings. A Gatherer costs 50, has 300 HP and adds 25 resources every 5 s. A Producer costs 100, has 500 HP and waits for player tasks. Select a Producer and press Make unit to pay 10 resources and add a unit to its FIFO queue. A unit takes 2 s and waits if its spawn area is blocked. The cap remains twice the starting team size, counting paid tasks. Destroyed buildings lose all queued tasks without refunds. Enemy units attack buildings with their usual weapons when no enemy unit is in the weapon's range. Walls and friendly buildings block projectiles; destroyed buildings release their tiles and trigger flow-field rebuilding.
 
-Choose a team, then a building in the palette or press G/P. The green or red preview shows its tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Placement is currently free and instantaneous at the scheduled simulation tick. The footprint must be inside the map and clear of walls, buildings and unit colliders. Multiplayer placement is restricted to your own team; conflicting commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
+Choose a team, then a building in the palette or press G/P. The green or red preview reflects affordability and the tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases execute instantly at the scheduled tick if the footprint is clear and the team has resources. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
 ## Formations
 
@@ -58,7 +60,7 @@ cargo run --release --bin web
 
 Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, unit-count presets (400, 1600, or 10000 total units), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
 
-Browser controls: `1`-`4` control a team, `0` observes, left-drag selects, `Shift` adds to the selection, `Ctrl` removes, right-click issues an order, `Shift` + right-click queues it, `E` stops the selected units (or the whole team), `F1` cycles team targets, `B` builds walls, `V` erases walls, middle-drag pans, and the wheel zooms.
+Browser controls: `1`-`4` control a team, `0` observes, left-drag selects, `Shift` adds to the selection, `Ctrl` removes, right-click issues an order, `Shift` + right-click queues it, `E` stops the selected units, `F1` cycles team targets, `B` builds walls, `V` erases walls, middle-drag pans, and the wheel zooms.
 
 Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` (tap to order, with a `Queue` toggle), `Wall` and `Erase`. `Stop` and `Fit` float over the map. Team, unit count, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
 

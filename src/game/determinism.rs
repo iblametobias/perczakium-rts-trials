@@ -178,11 +178,13 @@ impl Game {
         }
 
         // skipped without buildings, so their replays keep their hashes
-        if !self.buildings.is_empty() {
+        if self.next_building_id != 0 || !self.resources.is_empty() {
+            self.next_building_id.hash(&mut hash);
             (self.buildings.len() as u64).hash(&mut hash);
             for building in &self.buildings {
                 building.hash_state(&mut hash);
             }
+            self.resources.len().hash(&mut hash);
             for (team, amount) in &self.resources {
                 team.to_bits().get().hash(&mut hash);
                 amount.hash(&mut hash);
@@ -273,6 +275,12 @@ impl super::Command {
                     super::BuildingType::Gatherer => 0u8.hash(hash),
                     super::BuildingType::Producer => 1u8.hash(hash),
                 }
+            }
+            Self::QueueBuildingTask { team, building, task } => {
+                6u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                building.hash(hash);
+                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash) }
             }
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);

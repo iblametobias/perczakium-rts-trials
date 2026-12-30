@@ -141,6 +141,7 @@ impl TestWorld {
 
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
+        for team in teams { game.set_starting_resources(team, 150); }
         let count = config.units_per_team;
         game.building_unit_cap = 2 * count.max(0) as u32;
         let width = count.isqrt().max(1);

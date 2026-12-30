@@ -33,10 +33,11 @@ impl Renderer {
         camera: &Camera,
         center: crate::sim_math::SimVec2,
         kind: BuildingType,
+        affordable: bool,
     ) {
         let p = camera.to_screen_position(to_screen(game.building_min(center)));
         let size = Building::size().to_num::<f32>() * camera.zoom;
-        let c = if game.can_place_building(center) { color::GREEN } else { color::RED };
+        let c = if affordable && game.can_place_building(center) { color::GREEN } else { color::RED };
         shapes::draw_rectangle(p.x, p.y, size, size, color::Color::new(c.r, c.g, c.b, 0.35));
         shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, c);
         let mid = p + Vec2::splat(size / 2.0);
@@ -69,6 +70,11 @@ impl Renderer {
                 .get(&building.team)
                 .map_or(color::WHITE, |c| *c);
             shapes::draw_rectangle(p.x, p.y, s, s, color);
+            if building.health.current < building.health.max {
+                let fraction = building.health.current.to_num::<f32>() / building.health.max.to_num::<f32>();
+                shapes::draw_rectangle(p.x, p.y - 5.0, s, 3.0, color::DARKGRAY);
+                shapes::draw_rectangle(p.x, p.y - 5.0, s * fraction, 3.0, color::GREEN);
+            }
             // dark square for a gatherer, dark disc for a producer
             let mid = p + Vec2::splat(s / 2.0);
             match building.kind {

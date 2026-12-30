@@ -115,3 +115,9 @@ select:focus-visible, button:focus-visible { outline: 2px solid #7dd3fc; outline
 #confirm-build { background: #24465b; border-color: #477c9b; }
 body.touch #build-panel kbd { display: none; }
 @media (max-width: 380px) { #build-panel kbd { display: none; } }
+#building-info { display: grid; gap: 5px; padding: 7px; border-top: 1px solid #34414d; font-size: 12px; }
+#building-info[hidden], #make-unit[hidden] { display: none; }
+#building-health, #building-queue { color: #aebbc7; }
+#make-unit { text-align: left; background: #24465b; border-color: #477c9b; }
+#task-status { color: #fca5a5; }
+#task-status:empty { display: none; }

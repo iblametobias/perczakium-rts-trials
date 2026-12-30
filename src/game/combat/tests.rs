@@ -216,3 +216,39 @@ fn battles_are_deterministic_across_thread_counts() {
     assert_eq!(one, on(4));
     assert_eq!(one, on(7));
 }
+
+
+#[test]
+fn melee_and_ranged_damage_buildings_and_release_their_tiles() {
+    use crate::game::BuildingType;
+    for (x, weapons) in [(94, MELEE), (75, SHOOTER)] {
+        let (mut game, a, b) = game();
+        // min x=96, min y=88; the attacker is outside the footprint.
+        let center = SimVec2::from_ints(112, 104);
+        assert!(game.place_building(b, center, BuildingType::Gatherer.kind(20)));
+        let id = game.buildings()[0].id;
+        unit(&mut game, a, x, weapons);
+        run(&mut game, 12);
+        assert!(game.building(id).unwrap().health.current < s!(300));
+        run(&mut game, 200);
+        assert!(game.building(id).is_none());
+        assert!(game.map.is_open(game.map.tiles.position_to_tile(center)));
+    }
+}
+
+#[test]
+fn wall_shields_buildings_and_friendly_buildings_are_not_targeted() {
+    use crate::game::BuildingType;
+    let (mut game, a, b) = game();
+    let center = SimVec2::from_ints(136, 104);
+    assert!(game.place_building(b, center, BuildingType::Gatherer.kind(20)));
+    let id = game.buildings()[0].id;
+    let friendly_center = SimVec2::from_ints(64, 104);
+    assert!(game.place_building(a, friendly_center, BuildingType::Gatherer.kind(20)));
+    let friendly = game.buildings()[1].id;
+    unit(&mut game, a, 88, SHOOTER);
+    game.set_tile(SimVec2::from_ints(104, 100), crate::map::Tile::Wall);
+    run(&mut game, 20);
+    assert_eq!(game.building(id).unwrap().health.current, s!(300));
+    assert_eq!(game.building(friendly).unwrap().health.current, s!(300));
+}

@@ -2,13 +2,13 @@
 
 use crate::{
     example::Config,
-    game::{BuildingType, Command},
+    game::{BuildingTask, BuildingType, Command},
     map::Tile,
     sim_math::{SimScalar, SimVec2},
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0003;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0004;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -167,6 +167,12 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(3);
             put_u64(out, team.to_bits().get());
         }
+        Command::QueueBuildingTask { team, building, task } => {
+            out.push(6);
+            put_u64(out, team.to_bits().get());
+            out.extend(building.to_le_bytes());
+            out.push(match task { BuildingTask::MakeUnit => 0 });
+        }
         Command::PlaceBuilding { team, center, kind } => {
             out.push(5);
             put_u64(out, team.to_bits().get());
@@ -247,6 +253,11 @@ impl Reader<'_> {
             3 => Command::ClearTeamTask {
                 team: self.entity()?,
             },
+            6 => Command::QueueBuildingTask {
+                team: self.entity()?,
+                building: self.u32()?,
+                task: match self.u8()? { 0 => BuildingTask::MakeUnit, _ => return None },
+            },
             5 => Command::PlaceBuilding {
                 team: self.entity()?,
                 center: self.vec2()?,
@@ -272,6 +283,20 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_commands_round_trip_and_reject_unknown_types() {
+        let team = hecs::World::new().spawn(());
+        let message = ClientMessage::Command(Command::QueueBuildingTask {
+            team, building: 42, task: BuildingTask::MakeUnit,
+        });
+        let mut bytes = message.encode();
+        assert!(matches!(ClientMessage::decode(&bytes),
+            Some(ClientMessage::Command(Command::QueueBuildingTask { team: t, building: 42, task: BuildingTask::MakeUnit }))
+                if t == team));
+        *bytes.last_mut().unwrap() = 255;
+        assert!(ClientMessage::decode(&bytes).is_none());
+    }
 
     #[test]
     fn building_commands_round_trip_and_reject_unknown_types() {

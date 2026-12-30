@@ -3,7 +3,7 @@
 //! Runs after movement: index, target, attack, move projectiles, damage, despawn.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
 };
 
@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    Collider, Game, Position, Tasks, TeamMember, determinism::hash_vec2, units::PostPhase,
+    Building, BuildingId, Collider, Game, Position, Tasks, TeamMember, determinism::hash_vec2, units::PostPhase,
 };
 
 /// Cell size of the units index used to find targets
@@ -158,13 +158,18 @@ struct Attacker {
     weapons: Weapons,
 }
 
+enum HitTarget {
+    Unit(hecs::Entity),
+    Building(BuildingId),
+}
+
 enum Action {
-    Melee(hecs::Entity, Attack),
+    Melee(HitTarget, Attack),
     Shoot(SimVec2, Ranged),
 }
 
 struct Hit {
-    target: hecs::Entity,
+    target: HitTarget,
     damage: SimScalar,
 }
 
@@ -208,24 +213,66 @@ fn acquire(
     best.map(|(_, target)| target)
 }
 
-/// One action per tick. An enemy within melee reach keeps the unit from shooting
+/// Find an enemy building in range with a clear path to its actual footprint.
+fn acquire_building(
+    buildings: &[Building],
+    tiles: &BTreeMap<usize, BuildingId>,
+    map: &Map,
+    me: &Target,
+    attack: &Attack,
+    path_radius: SimScalar,
+) -> Option<(BuildingId, SimVec2)> {
+    let mut best = None;
+    for b in buildings {
+        if b.team == me.team { continue; }
+        let max = b.max();
+        let nearest = me.position.clamp(b.min, max);
+        let delta = me.position - nearest;
+        let far = attack.range + me.radius;
+        if delta.x.abs() > far || delta.y.abs() > far { continue; }
+        let d2 = delta.length_squared();
+        let near = if attack.min_range > s!(0) { attack.min_range + me.radius } else { s!(0) };
+        if d2 > far * far || d2 < near * near { continue; }
+        if best.is_some_and(|(d, id, _)| (d, id) <= (d2, b.id)) { continue; }
+        // Aim a fraction inside the building so the ray crosses its outermost tile.
+        let inset = SimVec2::splat(s!(0.02));
+        let aim = nearest.clamp(b.min + inset, max - inset);
+        if sweep_walls(map, tiles, me.position, aim - me.position, path_radius)
+            .is_some_and(|(_, hit)| hit == Some(b.id))
+        {
+            best = Some((d2, b.id, aim));
+        }
+    }
+    best.map(|(_, id, aim)| (id, aim))
+}
+
+/// One action per tick. Prefer enemy units within each weapon's range band.
 fn choose(
     index: &SpacialIndex<Target>,
     map: &Map,
+    buildings: &[Building],
+    tiles: &BTreeMap<usize, BuildingId>,
     attacker: &Attacker,
     max_radius: SimScalar,
 ) -> Option<Action> {
     let Attacker { me, weapons } = attacker;
 
-    if let Some(melee) = weapons.melee
-        && let Some(target) = acquire(index, map, me, &melee, s!(0), max_radius)
-    {
-        return (weapons.melee_cooldown == 0).then_some(Action::Melee(target.entity, melee));
+    if let Some(melee) = weapons.melee {
+        let target = acquire(index, map, me, &melee, s!(0), max_radius)
+            .map(|t| HitTarget::Unit(t.entity))
+            .or_else(|| acquire_building(buildings, tiles, map, me, &melee, s!(0))
+                .map(|(id, _)| HitTarget::Building(id)));
+        if let Some(target) = target {
+            return (weapons.melee_cooldown == 0).then_some(Action::Melee(target, melee));
+        }
     }
 
     let ranged = weapons.ranged.filter(|_| weapons.ranged_cooldown == 0)?;
-    let target = acquire(index, map, me, &ranged.attack, ranged.radius, max_radius)?;
-    Some(Action::Shoot(target.position, ranged))
+    let target = acquire(index, map, me, &ranged.attack, ranged.radius, max_radius)
+        .map(|t| t.position)
+        .or_else(|| acquire_building(buildings, tiles, map, me, &ranged.attack, ranged.radius)
+            .map(|(_, aim)| aim))?;
+    Some(Action::Shoot(target, ranged))
 }
 
 /// First time in `0..=ONE` (as raw Q16) that a point moving from `p` by `d`
@@ -274,17 +321,24 @@ fn sweep_box(p: SimVec2, d: SimVec2, min: SimVec2, max: SimVec2) -> Option<i64> 
 
 /// When a moving circle first touches a wall. A box grown by a circle is two
 /// boxes and four corner circles
-fn sweep_walls(map: &Map, p: SimVec2, d: SimVec2, radius: SimScalar) -> Option<i64> {
+fn sweep_walls(
+    map: &Map,
+    building_tiles: &BTreeMap<usize, BuildingId>,
+    p: SimVec2,
+    d: SimVec2,
+    radius: SimScalar,
+) -> Option<(i64, Option<BuildingId>)> {
     let grow = SimVec2::splat(radius);
     let a = map.tiles.position_to_tile(p.min(p + d) - grow);
     let b = map.tiles.position_to_tile(p.max(p + d) + grow);
-    let mut first: Option<i64> = None;
+    let mut first: Option<(i64, Option<BuildingId>)> = None;
 
     for y in a.y..=b.y {
         for x in a.x..=b.x {
             if !map.is_wall(ivec2(x, y)) {
                 continue;
             }
+            let owner = map.tiles.tile_to_index(ivec2(x, y)).and_then(|i| building_tiles.get(&i).copied());
             let min = map.tiles.tile_to_position(ivec2(x, y));
             let max = min + SimVec2::splat(TILE_SIZE);
             let wide = vec2(radius, s!(0));
@@ -297,7 +351,8 @@ fn sweep_walls(map: &Map, p: SimVec2, d: SimVec2, radius: SimScalar) -> Option<i
                 .map(|corner| sweep_circle(p, d, corner, radius));
 
             for t in boxes.into_iter().chain(corners).flatten() {
-                first = Some(first.map_or(t, |f| f.min(t)));
+                let candidate = (t, owner);
+                first = Some(first.map_or(candidate, |f| f.min(candidate)));
             }
         }
     }
@@ -359,10 +414,10 @@ impl Game {
         attackers.sort_unstable_by_key(|a| a.me.entity);
 
         // targeting only reads, and collect keeps the order
-        let (index, map) = (&self.target_grid, &self.map);
+        let (index, map, buildings, tiles) = (&self.target_grid, &self.map, &self.buildings, &self.building_tiles);
         let actions: Vec<Option<Action>> = attackers
             .par_iter()
-            .map(|attacker| choose(index, map, attacker, max_radius))
+            .map(|attacker| choose(index, map, buildings, tiles, attacker, max_radius))
             .collect();
 
         let mut hits = Vec::new();
@@ -406,11 +461,12 @@ impl Game {
 
     fn move_projectiles(&mut self, max_radius: SimScalar, hits: &mut Vec<Hit>) {
         let (grid, map, entities) = (&self.spacial_grid, &self.map, &self.entities);
+        let (building_tiles, buildings) = (&self.building_tiles, &self.buildings);
         let border = self.map_border;
 
         self.projectiles.retain_mut(|shot| {
             let step = shot.velocity * TICK_DT;
-            let wall = sweep_walls(map, shot.position, step, shot.radius);
+            let wall = sweep_walls(map, building_tiles, shot.position, step, shot.radius);
 
             let mut hit: Option<(i64, hecs::Entity)> = None;
             let middle = shot.position + step / s!(2);
@@ -437,15 +493,21 @@ impl Game {
 
             // a wall wins a tie
             if let Some((t, target)) = hit
-                && wall.is_none_or(|w| t < w)
+                && wall.is_none_or(|(w, _)| t < w)
             {
                 hits.push(Hit {
-                    target,
+                    target: HitTarget::Unit(target),
                     damage: shot.damage,
                 });
                 return false;
             }
-            if wall.is_some() {
+            if let Some((_, owner)) = wall {
+                if let Some(id) = owner
+                    && let Ok(i) = buildings.binary_search_by_key(&id, |b| b.id)
+                    && buildings[i].team != shot.team
+                {
+                    hits.push(Hit { target: HitTarget::Building(id), damage: shot.damage });
+                }
                 return false;
             }
 
@@ -461,12 +523,19 @@ impl Game {
     fn apply_hits(&mut self, hits: Vec<Hit>) {
         let mut dead = BTreeSet::new();
         for hit in hits {
-            let Ok(health) = self.entities.query_one_mut::<&mut Health>(hit.target) else {
+            let target = match hit.target {
+                HitTarget::Building(id) => {
+                    self.damage_building(id, hit.damage);
+                    continue;
+                }
+                HitTarget::Unit(id) => id,
+            };
+            let Ok(health) = self.entities.query_one_mut::<&mut Health>(target) else {
                 continue;
             };
             health.current = (health.current - hit.damage).max(s!(0));
             if health.current == s!(0) {
-                dead.insert(hit.target);
+                dead.insert(target);
             }
         }
         // a fixed despawn order keeps the IDs of later spawns the same

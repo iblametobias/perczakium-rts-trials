@@ -26,7 +26,7 @@ use flow::FlowBatch;
 use orders::Order;
 use physics::GRID_CELL_SIZE;
 
-pub use building::{Building, BuildingKind, BuildingType};
+pub use building::{Building, BuildingId, BuildingKind, BuildingTask, BuildingType};
 pub use combat::{Attack, Health, Projectile, Ranged, Weapons};
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};
@@ -62,6 +62,8 @@ pub struct Game {
     target_grid: SpacialIndex<combat::Target>,
     projectiles: Vec<Projectile>,
     buildings: Vec<Building>,
+    next_building_id: BuildingId,
+    building_tiles: BTreeMap<usize, BuildingId>,
     resources: BTreeMap<hecs::Entity, u32>,
     profilers: HashMap<&'static str, Profiler>,
 }
@@ -102,6 +104,8 @@ impl Game {
             target_grid: SpacialIndex::new(map_border, combat::TARGET_CELL_SIZE),
             projectiles: Vec::new(),
             buildings: Vec::new(),
+            next_building_id: 0,
+            building_tiles: BTreeMap::new(),
             resources: BTreeMap::new(),
             profilers: p,
         }

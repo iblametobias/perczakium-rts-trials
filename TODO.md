@@ -24,12 +24,14 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [x] Solid building footprints and spawn placement
 - [x] Player-controlled building placement with a footprint preview
 - [x] Reject blocked or out-of-map footprints at command execution
-- [ ] Building costs, construction time and advanced placement restrictions
-- [ ] Building health, destruction and restoration of occupied map tiles
-- [ ] Select buildings and inspect their properties
-- [ ] Replace automatic production with player-controlled production queues
-  - [ ] Select unit type, queue and cancel production
-  - [ ] Validate resources and population limits
+- [x] Building resource costs
+- [ ] Construction time and advanced placement restrictions
+- [x] Building health, destruction and restoration of occupied map tiles
+- [x] Select buildings and inspect their properties
+- [x] Replace automatic production with player-controlled production queues
+  - [x] Queue Make Unit tasks
+  - [ ] Select unit type and cancel production
+  - [x] Validate resources and population limits
   - [ ] Set rally points
 - [ ] Define the initial economy and population rules
 

@@ -1,7 +1,6 @@
-//! Static buildings. Their footprint is wall tiles, so pathing, collision and
-//! shots treat them as walls. They cannot be damaged.
+//! Buildings occupy solid tiles, have health and execute paid tasks in order.
 
-use std::hash::{Hash, Hasher};
+use std::{collections::VecDeque, hash::{Hash, Hasher}};
 
 use crate::{
     map::{TILE_SIZE, Tile},
@@ -9,7 +8,12 @@ use crate::{
     sim_math::*,
 };
 
-use super::{Collider, Game, Position, Team, TeamMember, Unit};
+use super::{Collider, Game, Health, Position, Team, TeamMember, Unit};
+
+pub type BuildingId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuildingTask { MakeUnit }
 
 /// Side of a building's footprint in tiles
 const SIZE_TILES: i32 = 4;
@@ -35,6 +39,10 @@ impl BuildingType {
         }
     }
 
+    pub fn cost(self) -> u32 {
+        match self { Self::Gatherer => 50, Self::Producer => 100 }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Gatherer => "Gatherer",
@@ -47,8 +55,7 @@ impl BuildingType {
 pub enum BuildingKind {
     /// Adds `amount` to the team's resources every `interval` ticks
     Gatherer { amount: u32, interval: u32 },
-    /// Spends `cost` and builds a unit in `build_ticks`, unless the team already
-    /// has `unit_cap` units
+    /// Paid MakeUnit tasks take `build_ticks` and reserve population slots.
     Producer {
         cost: u32,
         build_ticks: u32,
@@ -56,16 +63,17 @@ pub enum BuildingKind {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Building {
+    pub id: BuildingId,
+    pub health: Health,
+    pub tasks: VecDeque<BuildingTask>,
     pub team: hecs::Entity,
     pub kind: BuildingKind,
     /// Corner with the smallest coordinates
     pub min: SimVec2,
     /// Ticks until the next payout or unit
-    timer: u32,
-    /// A unit is paid for and not spawned yet
-    building: bool,
+    pub timer: u32,
 }
 
 impl Building {
@@ -73,7 +81,21 @@ impl Building {
         TILE_SIZE * SimScalar::strict_from_num(SIZE_TILES)
     }
 
+    pub fn building_type(&self) -> BuildingType {
+        match self.kind {
+            BuildingKind::Gatherer { .. } => BuildingType::Gatherer,
+            BuildingKind::Producer { .. } => BuildingType::Producer,
+        }
+    }
+
+    pub fn max(&self) -> SimVec2 {
+        self.min + SimVec2::splat(Self::size())
+    }
+
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
+        self.id.hash(hash);
+        self.health.current.to_bits().hash(hash);
+        self.health.max.to_bits().hash(hash);
         self.team.to_bits().get().hash(hash);
         match self.kind {
             BuildingKind::Gatherer { amount, interval } => {
@@ -88,13 +110,29 @@ impl Building {
         self.min.x.to_bits().hash(hash);
         self.min.y.to_bits().hash(hash);
         self.timer.hash(hash);
-        self.building.hash(hash);
+        self.tasks.len().hash(hash);
+        for task in &self.tasks { match task { BuildingTask::MakeUnit => 0u8.hash(hash) } }
     }
 }
 
 impl Game {
     pub fn buildings(&self) -> &[Building] {
         &self.buildings
+    }
+
+    pub fn building(&self, id: BuildingId) -> Option<&Building> {
+        self.buildings.binary_search_by_key(&id, |b| b.id).ok().map(|i| &self.buildings[i])
+    }
+
+    pub fn building_at(&self, team: hecs::Entity, point: SimVec2) -> Option<BuildingId> {
+        self.buildings.iter().find(|b| b.team == team && point.x >= b.min.x && point.y >= b.min.y
+            && point.x < b.max().x && point.y < b.max().y).map(|b| b.id)
+    }
+
+    /// Scenario initialization only.
+    pub fn set_starting_resources(&mut self, team: hecs::Entity, amount: u32) {
+        assert_eq!(self.current_tick(), 0);
+        self.resources.insert(team, amount);
     }
 
     pub fn resources(&self, team: hecs::Entity) -> u32 {
@@ -127,7 +165,14 @@ impl Game {
         })
     }
 
-    /// Places a building if its owner and footprint are valid.
+    pub fn buy_building(&mut self, team: hecs::Entity, center: SimVec2, kind: BuildingType) -> bool {
+        if self.resources(team) < kind.cost() { return false; }
+        if !self.place_building(team, center, kind.kind(self.building_unit_cap)) { return false; }
+        *self.resources.entry(team).or_default() -= kind.cost();
+        true
+    }
+
+    /// Places a free building for scenario initialization; player commands use buy_building.
     pub fn place_building(
         &mut self,
         team: hecs::Entity,
@@ -142,9 +187,12 @@ impl Game {
             (0..SIZE_TILES)
                 .flat_map(move |y| (0..SIZE_TILES).map(move |x| first + ivec2(x, y)))
         };
+        let id = self.next_building_id;
+        self.next_building_id = id.checked_add(1).expect("building id exhausted");
         for tile in tiles() {
             let i = self.map.tiles.tile_to_index(tile).expect("open tile");
             self.map.tiles[i] = Tile::Wall;
+            self.building_tiles.insert(i, id);
         }
         self.map_dirty = true;
 
@@ -152,79 +200,91 @@ impl Game {
             BuildingKind::Gatherer { interval, .. } => interval,
             BuildingKind::Producer { .. } => 0,
         };
+        let hp = match kind {
+            BuildingKind::Gatherer { .. } => s!(300),
+            BuildingKind::Producer { .. } => s!(500),
+        };
         self.buildings.push(Building {
+            id,
+            health: Health::full(hp),
+            tasks: VecDeque::new(),
             team,
             kind,
             min: self.map.tiles.tile_to_position(first),
             timer,
-            building: false,
         });
         true
     }
 
-    /// Whether a building stands on the tile under `position`
     pub(super) fn is_built_on(&self, position: SimVec2) -> bool {
-        let tile = self.map.tiles.position_to_tile(position);
-        self.buildings.iter().any(|b| {
-            let d = tile - self.map.tiles.position_to_tile(b.min);
-            (0..SIZE_TILES).contains(&d.x) && (0..SIZE_TILES).contains(&d.y)
-        })
+        self.map.tiles.position_to_index(position).is_some_and(|i| self.building_tiles.contains_key(&i))
     }
 
-    /// Buildings act in the order they were placed
+    pub(super) fn damage_building(&mut self, id: BuildingId, damage: SimScalar) {
+        let Ok(i) = self.buildings.binary_search_by_key(&id, |b| b.id) else { return };
+        let b = &mut self.buildings[i];
+        b.health.current = (b.health.current - damage).max(s!(0));
+        if b.health.current > s!(0) { return; }
+        let b = self.buildings.remove(i);
+        let first = self.map.tiles.position_to_tile(b.min);
+        for y in 0..SIZE_TILES {
+            for x in 0..SIZE_TILES {
+                let i = self.map.tiles.tile_to_index(first + ivec2(x, y)).expect("building tile");
+                self.building_tiles.remove(&i);
+                self.map.tiles[i] = Tile::Open;
+            }
+        }
+        self.map_dirty = true;
+    }
+
+    pub fn can_queue_building_task(&self, team: hecs::Entity, id: BuildingId) -> bool {
+        let Some(b) = self.building(id) else { return false };
+        if b.team != team { return false; }
+        let BuildingKind::Producer { cost, unit_cap, .. } = b.kind else { return false };
+        self.resources(team) >= cost && self.committed_units(team) < unit_cap as usize
+    }
+
+    pub fn queue_building_task(&mut self, team: hecs::Entity, id: BuildingId, task: BuildingTask) -> bool {
+        if !self.can_queue_building_task(team, id) { return false; }
+        let i = self.buildings.binary_search_by_key(&id, |b| b.id).expect("checked building");
+        let BuildingKind::Producer { cost, build_ticks, .. } = self.buildings[i].kind else { unreachable!() };
+        *self.resources.entry(team).or_default() -= cost;
+        let b = &mut self.buildings[i];
+        if b.tasks.is_empty() { b.timer = build_ticks; }
+        b.tasks.push_back(task);
+        true
+    }
+
+    /// Buildings act in stable placement order. Paid tasks wait for a free spawn.
     pub(super) fn update_buildings(&mut self) {
         for i in 0..self.buildings.len() {
-            let mut b = self.buildings[i];
+            let b = &mut self.buildings[i];
             b.timer = b.timer.saturating_sub(1);
             match b.kind {
-                BuildingKind::Gatherer { amount, interval } => {
-                    if b.timer == 0 {
-                        let total = self.resources.entry(b.team).or_default();
-                        *total = total.saturating_add(amount);
-                        b.timer = interval;
+                BuildingKind::Gatherer { amount, interval } if b.timer == 0 => {
+                    let total = self.resources.entry(b.team).or_default();
+                    *total = total.saturating_add(amount);
+                    b.timer = interval;
+                }
+                BuildingKind::Producer { build_ticks, .. } if b.tasks.front() == Some(&BuildingTask::MakeUnit) && b.timer == 0 => {
+                    let (min, team) = (b.min, b.team);
+                    if let Some(spot) = self.spawn_spot(min) {
+                        self.spawn_unit(spot, TeamMember(team));
+                        let b = &mut self.buildings[i];
+                        b.tasks.pop_front();
+                        b.timer = if b.tasks.is_empty() { 0 } else { build_ticks };
                     }
                 }
-                BuildingKind::Producer {
-                    cost,
-                    build_ticks,
-                    unit_cap,
-                } => {
-                    if !b.building
-                        && self.resources(b.team) >= cost
-                        && self.committed_units(b.team) < unit_cap as usize
-                    {
-                        *self.resources.entry(b.team).or_default() -= cost;
-                        b.building = true;
-                        b.timer = build_ticks;
-                    }
-                    // with no free spot the unit waits
-                    if b.building
-                        && b.timer == 0
-                        && let Some(spot) = self.spawn_spot(b.min)
-                    {
-                        self.spawn_unit(spot, TeamMember(b.team));
-                        b.building = false;
-                    }
-                }
+                _ => {}
             }
-            self.buildings[i] = b;
         }
     }
 
-    /// Units a team has, plus the ones being built
+    /// Alive units plus all paid tasks (including the active one).
     fn committed_units(&self, team: hecs::Entity) -> usize {
-        let alive = self
-            .entities
-            .query::<(&Unit, &TeamMember)>()
-            .iter()
-            .filter(|(_, member)| member.0 == team)
-            .count();
-        let queued = self
-            .buildings
-            .iter()
-            .filter(|b| b.team == team && b.building)
-            .count();
-        alive + queued
+        let alive = self.entities.query::<(&Unit, &TeamMember)>().iter()
+            .filter(|(_, member)| member.0 == team).count();
+        alive + self.buildings.iter().filter(|b| b.team == team).map(|b| b.tasks.len()).sum::<usize>()
     }
 
     /// The first free spot around the footprint at `min`, closest ring first
@@ -295,7 +355,12 @@ mod tests {
         assert_eq!(game.resources(team), 10);
 
         assert!(game.place_building(team, SimVec2::from_ints(160, 160), PRODUCER));
-        for _ in 0..100 {
+        let producer = game.buildings()[1].id;
+        assert!(game.queue_building_task(team, producer, BuildingTask::MakeUnit));
+        assert!(!game.queue_building_task(team, producer, BuildingTask::MakeUnit)); // insufficient resources
+        for _ in 0..5 { game.update(); }
+        assert!(game.queue_building_task(team, producer, BuildingTask::MakeUnit));
+        for _ in 0..95 {
             game.update();
         }
         assert_eq!(units(&game), 2);
@@ -332,6 +397,8 @@ mod tests {
         game.building_unit_cap = 2;
         let a = game.spawn_team();
         let b = game.spawn_team();
+        game.set_starting_resources(a, 170);
+        game.set_starting_resources(b, 150);
         let center = SimVec2::from_ints(64, 64);
         let producer_center = SimVec2::from_ints(160, 160);
         for (team, center, kind) in [
@@ -346,8 +413,40 @@ mod tests {
         assert_eq!(game.buildings().len(), 2);
         assert!(game.buildings().iter().all(|building| building.team == a));
         assert!(matches!(game.buildings()[1].kind, BuildingKind::Producer { unit_cap: 2, .. }));
+        assert_eq!(game.resources(a), 20);
+        assert_eq!(game.resources(b), 150); // failed overlap never charges
+        let producer = game.buildings()[1].id;
+        assert!(!game.queue_building_task(b, producer, BuildingTask::MakeUnit));
+        assert!(game.queue_building_task(a, producer, BuildingTask::MakeUnit));
+        assert!(game.queue_building_task(a, producer, BuildingTask::MakeUnit));
+        assert!(!game.queue_building_task(a, producer, BuildingTask::MakeUnit));
         for _ in 0..250 { game.update(); }
         assert_eq!(units(&game), 2);
+    }
+
+    #[test]
+    fn idle_production_destruction_and_stale_tasks() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        let center = SimVec2::from_ints(160, 160);
+        assert!(!game.buy_building(team, center, BuildingType::Producer));
+        game.set_starting_resources(team, 120);
+        assert!(game.buy_building(team, center, BuildingType::Producer));
+        let id = game.buildings()[0].id;
+        for _ in 0..50 { game.update(); }
+        assert_eq!(units(&game), 0);
+        assert_eq!(game.resources(team), 20);
+        assert!(game.queue_building_task(team, id, BuildingTask::MakeUnit));
+        assert_eq!(game.resources(team), 10);
+        game.damage_building(id, s!(500));
+        assert!(game.building(id).is_none());
+        assert!(game.can_place_building(center));
+        assert!(game.map_dirty);
+        assert!(game.place_building(team, center, PRODUCER));
+        assert_ne!(game.buildings()[0].id, id);
+        assert!(!game.queue_building_task(team, id, BuildingTask::MakeUnit));
+        for _ in 0..50 { game.update(); }
+        assert_eq!(units(&game), 0);
     }
 
     #[test]
