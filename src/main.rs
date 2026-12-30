@@ -176,10 +176,9 @@ async fn main() {
 
         let mouse = Vec2::from(input::mouse_position());
         let buttons = build_buttons(display_size);
-        let task_button = Rect::new((display_size.x - 300.0).max(0.0), (display_size.y - 100.0).max(0.0), 292.0, 40.0);
+        let (task_button, cannon_button) = production_buttons(&buttons);
         let producer_selected = !selection.buildings.is_empty() && selection.buildings.iter().all(|&id|
             scene.game.building(id).is_some_and(|b| matches!(b.kind, BuildingKind::Producer { .. })));
-        let cannon_button = Rect::new(task_button.x, task_button.y + 44.0, task_button.w, 36.0);
         let building_panel = !selection.buildings.is_empty() && placement.is_none();
         let over_task_ui = building_panel && (task_button.contains(mouse) || (producer_selected && cannon_button.contains(mouse)));
         let unit_panel = unit_info_rect(display_size);
@@ -444,6 +443,17 @@ fn build_buttons(display: Vec2) -> [(Rect, Option<BuildingType>); 3] {
     ]
 }
 
+/// Stack production above the building palette. Rendering and hit-testing use
+/// these same rectangles, so adding a production row cannot cover the palette.
+fn production_buttons(buttons: &[(Rect, Option<BuildingType>); 3]) -> (Rect, Rect) {
+    let first = buttons[0].0;
+    let last = buttons[2].0;
+    let width = last.x + last.w - first.x;
+    let cannon = Rect::new(first.x, first.y - 44.0, width, 36.0);
+    let unit = Rect::new(first.x, cannon.y - 48.0, width, 40.0);
+    (unit, cannon)
+}
+
 fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Option<BuildingType>) {
     for &(r, kind) in buttons {
         let active = kind.is_some() && placement == kind;
@@ -484,6 +494,25 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
         for (row, label, attack) in [(0, "Melee", weapons.melee), (1, if weapons.splash { "AoE @1 tile" } else { "Ranged" }, weapons.ranged.map(|r| r.attack))] {
             if let Some(a) = attack {
                 text::draw_text(&format!("{label}: {:.0} dmg | {:.0} rng | {:.1}s", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / 20.0), x, rect.y + 69.0 + row as f32 * 19.0, 16.0, colors::WHITE);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod hud_tests {
+    use super::*;
+
+    #[test]
+    fn production_buttons_do_not_cover_building_palette() {
+        for (w, h) in [(320.0, 240.0), (640.0, 360.0), (1366.0, 768.0), (1920.0, 1080.0), (720.0, 1280.0)] {
+            let palette = build_buttons(Vec2::new(w, h));
+            let (unit, cannon) = production_buttons(&palette);
+            assert!(unit.y >= 0.0);
+            assert_eq!(unit.y + unit.h + 8.0, cannon.y);
+            for (button, _) in palette {
+                assert_eq!(cannon.y + cannon.h + 8.0, button.y);
+                assert!(button.x >= 0.0 && button.x + button.w <= w);
             }
         }
     }
