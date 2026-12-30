@@ -42,6 +42,7 @@ impl Renderer {
         shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, c);
         let mid = p + Vec2::splat(size / 2.0);
         match kind {
+            BuildingType::Headquarters => shapes::draw_rectangle(mid.x-size/3.0, mid.y-size/3.0, size*2.0/3.0, size*2.0/3.0, c),
             BuildingType::Gatherer => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
             BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, size / 4.0, c),
         }
@@ -64,7 +65,7 @@ impl Renderer {
 
         for building in game.buildings() {
             let p = camera.to_screen_position(to_screen(building.min));
-            let s = Building::size().to_num::<f32>() * camera.zoom;
+            let s = building.footprint().to_num::<f32>() * camera.zoom;
             let color = self
                 .colors
                 .get(&building.team)
@@ -78,6 +79,7 @@ impl Renderer {
             // dark square for a gatherer, dark disc for a producer
             let mid = p + Vec2::splat(s / 2.0);
             match building.kind {
+                BuildingKind::Headquarters => shapes::draw_rectangle_lines(mid.x-s/3.0, mid.y-s/3.0, s*2.0/3.0, s*2.0/3.0, 3.0, color::BLACK),
                 BuildingKind::Gatherer { .. } => shapes::draw_rectangle(
                     mid.x - s / 5.0,
                     mid.y - s / 5.0,
@@ -108,9 +110,9 @@ impl Renderer {
             draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
         }
 
-        for (pos, prev, col, team) in game
+        for (pos, prev, col, team, weapons) in game
             .entities
-            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>)>()
+            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::Weapons>)>()
             .iter()
         {
             let color = team
@@ -119,7 +121,10 @@ impl Renderer {
 
             let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
 
-            draw_disc(circle, p, col.radius.to_num::<f32>() * camera.zoom, color);
+            let radius = col.radius.to_num::<f32>() * camera.zoom;
+            if weapons.is_some_and(|w| w.splash) {
+                shapes::draw_rectangle(p.x-radius, p.y-radius, radius*2.0, radius*2.0, color);
+            } else { draw_disc(circle, p, radius, color); }
         }
 
         for shot in game.projectiles() {

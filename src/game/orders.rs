@@ -23,6 +23,7 @@ pub(super) struct Order {
     pub(super) destination: SimVec2,
     pub(super) arrival_radius: SimScalar,
     pub(super) _attack: bool,
+    pub(super) target: Option<super::AttackTarget>,
     /// The direction the formation faces
     pub(super) forward: SimVec2,
     /// The formation is built around this point
@@ -39,6 +40,40 @@ impl Game {
         destination: SimVec2,
         append: bool,
     ) {
+        self.order_with_attack(units, destination, append, false, None);
+    }
+
+    pub fn attack_move(&mut self, units: Vec<hecs::Entity>, destination: SimVec2, append: bool) {
+        self.order_with_attack(units, destination, append, true, None);
+    }
+
+    pub fn attack_target(&mut self, mut units: Vec<hecs::Entity>, target: super::AttackTarget, append: bool) {
+        let Some((owner, destination)) = self.target_info(target) else { return };
+        units.retain(|&id| self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 != owner));
+        self.order_with_attack(units, destination, append, true, Some(target));
+    }
+
+    pub(super) fn refresh_attack_targets(&mut self) {
+        let targets: Vec<_> = self.orders.iter().filter_map(|(&id, o)| o.target.map(|t| (id, t))).collect();
+        for (id, target) in targets {
+            if let Some((_, destination)) = self.target_info(target) {
+                let order = self.orders.get_mut(&id).unwrap();
+                if self.map.tiles.position_to_tile(order.destination) != self.map.tiles.position_to_tile(destination) {
+                    order.destination = destination;
+                    if !self.pending.contains(&id) { self.pending.push_back(id); }
+                    self.form_up(id);
+                }
+            } else {
+                for tasks in self.entities.query_mut::<&mut Tasks>() {
+                    tasks.queue.retain(|&queued| queued != id);
+                    if tasks.following == Some(id) { tasks.following = None; tasks.engaged = false; }
+                    if tasks.post.is_some_and(|p| p.order == id) { tasks.post = None; }
+                }
+            }
+        }
+    }
+
+    fn order_with_attack(&mut self, units: impl IntoIterator<Item = hecs::Entity>, destination: SimVec2, append: bool, attack: bool, target: Option<super::AttackTarget>) {
         assert!(
             destination.in_world_range(),
             "order outside supported world range"
@@ -48,6 +83,7 @@ impl Game {
             .filter(|&unit| {
                 self.entities
                     .satisfies::<(&Tasks, &Position, &Collider)>(unit)
+                    && self.entities.get::<&TeamMember>(unit).is_ok_and(|t| !self.eliminated.contains(&t.0))
             })
             .collect();
 
@@ -84,7 +120,8 @@ impl Game {
             Order {
                 destination,
                 arrival_radius,
-                _attack: false,
+                _attack: attack,
+                target,
                 forward,
                 anchor: destination,
                 seek_radius: arrival_radius,
@@ -96,6 +133,7 @@ impl Game {
             let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
             if !append {
                 tasks.queue.clear();
+                tasks.engaged = false;
             }
             tasks.queue.push_back(id);
             tasks.post = None;
@@ -104,7 +142,7 @@ impl Game {
     }
 
     /// Gives a post to every unit whose last order is `id`
-    fn form_up(&mut self, id: OrderId) {
+    pub(super) fn form_up(&mut self, id: OrderId) {
         let mut units = Vec::new();
         let mut radius = s!(0);
         for (unit, pos, col, tasks) in self
@@ -362,7 +400,7 @@ impl Game {
                 continue;
             };
 
-            if flows.contains_key(&next)
+            if orders[&current].target.is_none() && !tasks.engaged && flows.contains_key(&next)
                 && flow.reached(map, pos.0, orders[&current].arrival_radius)
             {
                 tasks.queue.pop_front();

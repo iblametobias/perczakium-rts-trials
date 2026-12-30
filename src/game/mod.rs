@@ -12,6 +12,7 @@ pub use render::Renderer;
 #[cfg(test)]
 mod tests;
 mod units;
+pub(crate) mod terrain;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -27,7 +28,7 @@ use orders::Order;
 use physics::GRID_CELL_SIZE;
 
 pub use building::{Building, BuildingId, BuildingKind, BuildingTask, BuildingType};
-pub use combat::{Attack, Health, Projectile, Ranged, Weapons};
+pub use combat::{AttackTarget, Attack, Health, Projectile, Ranged, Weapons};
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};
 pub use orders::OrderId;
@@ -65,6 +66,8 @@ pub struct Game {
     next_building_id: BuildingId,
     building_tiles: BTreeMap<usize, BuildingId>,
     resources: BTreeMap<hecs::Entity, u32>,
+    participants: std::collections::BTreeSet<hecs::Entity>,
+    eliminated: std::collections::BTreeSet<hecs::Entity>,
     profilers: HashMap<&'static str, Profiler>,
 }
 
@@ -107,6 +110,8 @@ impl Game {
             next_building_id: 0,
             building_tiles: BTreeMap::new(),
             resources: BTreeMap::new(),
+            participants: Default::default(),
+            eliminated: Default::default(),
             profilers: p,
         }
     }
@@ -115,7 +120,14 @@ impl Game {
         let dt = TICK_DT;
 
         self.tick += 1;
+        if self.match_finished() {
+            self.commands.remove(&self.tick);
+            self.store_previous_positions();
+            for shot in &mut self.projectiles { shot.previous = shot.position; }
+            return;
+        }
         self.apply_commands();
+        self.refresh_attack_targets();
         self.store_previous_positions();
         let active = self.sweep_orders();
 
@@ -142,6 +154,20 @@ impl Game {
 
         self.measure("combat", Self::combat);
         self.update_buildings();
+    }
+
+    pub fn is_active(&self, team: hecs::Entity) -> bool { self.participants.contains(&team) && !self.eliminated.contains(&team) }
+
+    pub fn match_finished(&self) -> bool { self.participants.len() > 1 && self.participants.difference(&self.eliminated).count() <= 1 }
+    pub fn winner(&self) -> Option<hecs::Entity> {
+        if !self.match_finished() { return None; }
+        self.participants.difference(&self.eliminated).next().copied()
+    }
+
+    pub fn spawn_cannon(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
+        let id = self.spawn_unit(pos, team);
+        *self.entities.get::<&mut Weapons>(id).unwrap() = crate::example::CANNON_WEAPONS;
+        id
     }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {

@@ -162,8 +162,9 @@ fn ignore_transient(result: Result<(), NetcodeTransportError>) -> Result<(), Str
 
 /// Drops whatever a player may not command. Every peer does this on the same state.
 pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) -> Option<Command> {
+    if game.match_finished() { return None; }
     match &mut command {
-        Command::Order { units, .. } | Command::ClearOrders { units } => {
+        Command::Order { units, .. } | Command::AttackMove { units, .. } | Command::AttackTarget { units, .. } | Command::ClearOrders { units } => {
             units.retain(|&unit| {
                 game.entities
                     .get::<&TeamMember>(unit)
@@ -174,7 +175,8 @@ pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) ->
         | Command::ClearTeamTask { team: target }
         | Command::PlaceBuilding { team: target, .. }
         | Command::QueueBuildingTask { team: target, .. }
-        | Command::QueueBuildingTasks { team: target, .. } => {
+        | Command::QueueBuildingTasks { team: target, .. }
+        | Command::Rally { team: target, .. } | Command::DeleteBuildings { team: target, .. } => {
             if *target != team {
                 return None;
             }

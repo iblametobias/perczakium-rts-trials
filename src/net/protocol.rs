@@ -2,19 +2,21 @@
 
 use crate::{
     example::Config,
-    game::{BuildingTask, BuildingType, Command},
+    game::{AttackTarget, BuildingTask, BuildingType, Command},
     map::Tile,
     sim_math::{SimScalar, SimVec2},
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0005;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0006;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
     /// Also the index of the controlled team
     pub player: usize,
     pub config: Config,
+    pub players: usize,
+    pub seed: u64,
 }
 
 pub(super) struct Frame {
@@ -75,6 +77,8 @@ impl ServerMessage {
             Self::Start(start) => {
                 out.push(0);
                 out.push(start.player as u8);
+                out.push(start.players as u8);
+                put_u64(&mut out, start.seed);
                 for value in [
                     start.config.width,
                     start.config.height,
@@ -103,14 +107,14 @@ impl ServerMessage {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes);
         let message = match r.u8()? {
-            0 => Self::Start(Start {
-                player: r.u8()?.into(),
-                config: Config {
-                    width: r.i32()?,
-                    height: r.i32()?,
-                    units_per_team: r.i32()?,
-                },
-            }),
+            0 => {
+                let player = r.u8()? as usize;
+                let players = r.u8()? as usize;
+                if !(1..=crate::example::TEAM_COUNT).contains(&players) || player >= players { return None; }
+                Self::Start(Start { player, players, seed:r.u64()?, config: Config {
+                    width: r.i32()?, height: r.i32()?, units_per_team:r.i32()?,
+                }})
+            },
             1 => {
                 let tick = r.u64()?;
                 let count = r.u32()?;
@@ -142,6 +146,11 @@ fn put_units(out: &mut Vec<u8>, units: &[hecs::Entity]) {
     }
 }
 
+fn put_buildings(out: &mut Vec<u8>, buildings: &[u32]) {
+    out.extend((buildings.len() as u32).to_le_bytes());
+    for id in buildings { out.extend(id.to_le_bytes()); }
+}
+
 fn put_command(out: &mut Vec<u8>, command: &Command) {
     match command {
         Command::Order {
@@ -153,6 +162,23 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             put_units(out, units);
             put_vec2(out, *destination);
             out.push(u8::from(*append));
+        }
+        Command::AttackMove { units, destination, append } => {
+            out.push(8); put_units(out, units); put_vec2(out, *destination); out.push(u8::from(*append));
+        }
+        Command::AttackTarget { units, target, append } => {
+            out.push(9); put_units(out, units);
+            match target {
+                AttackTarget::Unit(id) => { out.push(0); put_u64(out, id.to_bits().get()); }
+                AttackTarget::Building(id) => { out.push(1); out.extend(id.to_le_bytes()); }
+            }
+            out.push(u8::from(*append));
+        }
+        Command::Rally { team, buildings, destination } => {
+            out.push(10); put_u64(out, team.to_bits().get()); put_buildings(out, buildings); put_vec2(out, *destination);
+        }
+        Command::DeleteBuildings { team, buildings } => {
+            out.push(11); put_u64(out, team.to_bits().get()); put_buildings(out, buildings);
         }
         Command::ClearOrders { units } => {
             out.push(1);
@@ -172,14 +198,14 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             put_u64(out, team.to_bits().get());
             out.extend((buildings.len() as u32).to_le_bytes());
             for id in buildings { out.extend(id.to_le_bytes()); }
-            out.push(match task { BuildingTask::MakeUnit => 0 });
+            out.push(match task { BuildingTask::MakeUnit => 0, BuildingTask::MakeCannon => 1 });
             out.push(*count);
         }
         Command::QueueBuildingTask { team, building, task } => {
             out.push(6);
             put_u64(out, team.to_bits().get());
             out.extend(building.to_le_bytes());
-            out.push(match task { BuildingTask::MakeUnit => 0 });
+            out.push(match task { BuildingTask::MakeUnit => 0, BuildingTask::MakeCannon => 1 });
         }
         Command::PlaceBuilding { team, center, kind } => {
             out.push(5);
@@ -188,6 +214,7 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(match kind {
                 BuildingType::Gatherer => 0,
                 BuildingType::Producer => 1,
+                BuildingType::Headquarters => 2,
             });
         }
         Command::SetTile { position, tile } => {
@@ -244,6 +271,12 @@ impl Reader<'_> {
         (0..count).map(|_| self.entity()).collect()
     }
 
+    fn buildings(&mut self) -> Option<Vec<u32>> {
+        let n = self.u32()? as usize;
+        if n > self.0.len() / 4 { return None; }
+        (0..n).map(|_| self.u32()).collect()
+    }
+
     fn command(&mut self) -> Option<Command> {
         Some(match self.u8()? {
             0 => Command::Order {
@@ -251,6 +284,14 @@ impl Reader<'_> {
                 destination: self.vec2()?,
                 append: self.u8()? != 0,
             },
+            8 => Command::AttackMove { units: self.units()?, destination: self.vec2()?, append: self.u8()? != 0 },
+            9 => Command::AttackTarget {
+                units: self.units()?,
+                target: match self.u8()? { 0 => AttackTarget::Unit(self.entity()?), 1 => AttackTarget::Building(self.u32()?), _ => return None },
+                append: self.u8()? != 0,
+            },
+            10 => Command::Rally { team: self.entity()?, buildings: self.buildings()?, destination: self.vec2()? },
+            11 => Command::DeleteBuildings { team: self.entity()?, buildings: self.buildings()? },
             1 => Command::ClearOrders {
                 units: self.units()?,
             },
@@ -266,7 +307,7 @@ impl Reader<'_> {
                 let len = self.u32()? as usize;
                 if len > self.0.len() / 4 { return None; }
                 let buildings = (0..len).map(|_| self.u32()).collect::<Option<Vec<_>>>()?;
-                let task = match self.u8()? { 0 => BuildingTask::MakeUnit, _ => return None };
+                let task = match self.u8()? { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, _ => return None };
                 let count = self.u8()?;
                 if !(1..=10).contains(&count) { return None; }
                 Command::QueueBuildingTasks { team, buildings, task, count }
@@ -274,7 +315,7 @@ impl Reader<'_> {
             6 => Command::QueueBuildingTask {
                 team: self.entity()?,
                 building: self.u32()?,
-                task: match self.u8()? { 0 => BuildingTask::MakeUnit, _ => return None },
+                task: match self.u8()? { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, _ => return None },
             },
             5 => Command::PlaceBuilding {
                 team: self.entity()?,
@@ -282,6 +323,7 @@ impl Reader<'_> {
                 kind: match self.u8()? {
                     0 => BuildingType::Gatherer,
                     1 => BuildingType::Producer,
+                    2 => BuildingType::Headquarters,
                     _ => return None,
                 },
             },
@@ -345,5 +387,30 @@ mod tests {
             *bytes.last_mut().unwrap() = 255;
             assert!(ClientMessage::decode(&bytes).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod gameplay3_tests {
+    use super::*;
+    #[test]
+    fn new_commands_and_seeded_start_round_trip() {
+        let team = hecs::World::new().spawn(());
+        let destination = SimVec2::from_ints(100, 200);
+        let commands = [
+            Command::AttackMove { units:vec![team], destination, append:true },
+            Command::AttackTarget { units:vec![team], target:AttackTarget::Unit(team), append:false },
+            Command::AttackTarget { units:vec![team], target:AttackTarget::Building(12), append:true },
+            Command::Rally { team, buildings:vec![12,13], destination },
+            Command::DeleteBuildings { team, buildings:vec![14] },
+            Command::QueueBuildingTasks { team, buildings:vec![2], task:BuildingTask::MakeCannon, count:10 },
+        ];
+        for command in commands {
+            let bytes = ClientMessage::Command(command).encode();
+            assert_eq!(ClientMessage::decode(&bytes).unwrap().encode(), bytes);
+        }
+        let bytes = ServerMessage::Start(Start { player:1, players:2, seed:42, config:Config::default() }).encode();
+        let Some(ServerMessage::Start(start)) = ServerMessage::decode(&bytes) else { panic!("missing start") };
+        assert_eq!((start.player, start.players, start.seed), (1,2,42));
     }
 }

@@ -138,6 +138,7 @@ impl Game {
             collider.radius.to_bits().hash(&mut hash);
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
+            tasks.engaged.hash(&mut hash);
             match tasks.following {
                 Some(id) => {
                     1u8.hash(&mut hash);
@@ -191,6 +192,10 @@ impl Game {
             }
         }
 
+        for set in [&self.participants, &self.eliminated] {
+            set.len().hash(&mut hash);
+            for id in set { id.to_bits().get().hash(&mut hash); }
+        }
         self.next_order.hash(&mut hash);
         (self.orders.len() as u64).hash(&mut hash);
         for (&id, order) in &self.orders {
@@ -198,6 +203,7 @@ impl Game {
             hash_vec2(order.destination, &mut hash);
             order.arrival_radius.to_bits().hash(&mut hash);
             order._attack.hash(&mut hash);
+            order.target.hash(&mut hash);
             hash_vec2(order.forward, &mut hash);
             hash_vec2(order.anchor, &mut hash);
             order.seek_radius.to_bits().hash(&mut hash);
@@ -251,6 +257,22 @@ impl super::Command {
                 hash_vec2(*destination, hash);
                 append.hash(hash);
             }
+            Self::AttackMove { units, destination, append } => {
+                8u8.hash(hash); units.len().hash(hash);
+                for id in units { id.to_bits().get().hash(hash); }
+                hash_vec2(*destination, hash); append.hash(hash);
+            }
+            Self::AttackTarget { units, target, append } => {
+                9u8.hash(hash); units.len().hash(hash);
+                for id in units { id.to_bits().get().hash(hash); }
+                target.hash(hash); append.hash(hash);
+            }
+            Self::Rally { team, buildings, destination } => {
+                10u8.hash(hash); team.to_bits().get().hash(hash); buildings.hash(hash); hash_vec2(*destination, hash);
+            }
+            Self::DeleteBuildings { team, buildings } => {
+                11u8.hash(hash); team.to_bits().get().hash(hash); buildings.hash(hash);
+            }
             Self::ClearOrders { units } => {
                 1u8.hash(hash);
                 (units.len() as u64).hash(hash);
@@ -274,6 +296,7 @@ impl super::Command {
                 match kind {
                     super::BuildingType::Gatherer => 0u8.hash(hash),
                     super::BuildingType::Producer => 1u8.hash(hash),
+                    super::BuildingType::Headquarters => 2u8.hash(hash),
                 }
             }
             Self::QueueBuildingTasks { team, buildings, task, count } => {
@@ -281,14 +304,14 @@ impl super::Command {
                 team.to_bits().get().hash(hash);
                 buildings.len().hash(hash);
                 for id in buildings { id.hash(hash); }
-                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash) }
+                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash), super::BuildingTask::MakeCannon => 1u8.hash(hash) }
                 count.hash(hash);
             }
             Self::QueueBuildingTask { team, building, task } => {
                 6u8.hash(hash);
                 team.to_bits().get().hash(hash);
                 building.hash(hash);
-                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash) }
+                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash), super::BuildingTask::MakeCannon => 1u8.hash(hash) }
             }
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);

@@ -38,6 +38,11 @@ pub const TEST_UNIT_WEAPONS: Weapons = Weapons::new(
     }),
 );
 
+pub const CANNON_WEAPONS: Weapons = Weapons::new(None, Some(Ranged {
+        attack: Attack { damage: s!(50), reload: 60, min_range: s!(0), range: s!(400) },
+        speed: s!(400), radius: s!(0.4), ttl: 30,
+    })).with_splash();
+
 pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityBuilder {
     let mut builder = hecs::EntityBuilder::new();
     builder
@@ -62,6 +67,9 @@ pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityB
 }
 
 pub const TEAM_COUNT: usize = 4;
+pub fn fresh_seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
 
 /// Map size the walls and spawn points are laid out for
 const BASE_WIDTH: i32 = 1920;
@@ -114,15 +122,20 @@ pub struct TestWorld {
 impl TestWorld {
     /// Normal match: bases and resources, no pre-spawned armies or opening orders.
     pub fn new(config: Config) -> Self {
-        Self::create(config, false)
+        Self::with_players(config, TEAM_COUNT, fresh_seed())
     }
 
     /// Seeded fixture for simulation and networking stress tests.
     pub fn with_starting_units(config: Config) -> Self {
-        Self::create(config, true)
+        Self::create(config, true, TEAM_COUNT, 0)
     }
 
-    fn create(config: Config, start_with_units: bool) -> Self {
+    pub fn with_players(config: Config, players: usize, seed: u64) -> Self {
+        assert!((1..=TEAM_COUNT).contains(&players));
+        Self::create(config, false, players, seed)
+    }
+
+    fn create(config: Config, start_with_units: bool, players: usize, seed: u64) -> Self {
         // Rounds to the nearest unit
         let scale =
             |value: i32, size: i32, base: i32| ((value * size + base / 2) / base).clamp(0, size);
@@ -136,10 +149,10 @@ impl TestWorld {
         let border = SimVec2::from_ints(config.width, config.height);
         let mut game = Game::new(border);
 
-        for (min_x, min_y, max_x, max_y) in WALLS {
+        if start_with_units { for (min_x, min_y, max_x, max_y) in WALLS {
             game.map
                 .fill_rect(point(min_x, min_y), point(max_x, max_y), Tile::Wall);
-        }
+        }}
 
         let pos = point(SPAWN_INSET, SPAWN_INSET);
         let spawns = [
@@ -151,7 +164,8 @@ impl TestWorld {
 
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
-        for team in teams { game.set_starting_resources(team, 150); }
+        if !start_with_units { crate::game::terrain::generate(&mut game.map, seed, &spawns[..players]); }
+        for &team in &teams[..players] { game.set_starting_resources(team, 150); }
         let count = if start_with_units { config.units_per_team.max(0) } else { 0 };
         game.building_unit_cap = 2 * config.units_per_team.max(1) as u32;
         let width = count.isqrt().max(1);
@@ -172,12 +186,21 @@ impl TestWorld {
         let gatherer = BuildingType::Gatherer.kind(game.building_unit_cap);
         let producer = BuildingType::Producer.kind(game.building_unit_cap);
         let margin = SimScalar::strict_from_num(24);
-        for (team, spawn) in teams.into_iter().zip(spawns) {
+        for (team, spawn) in teams.into_iter().zip(spawns).take(players) {
             let x = if spawn.x < border.x / s!(2) {
                 (spawn.x - block_center.x - margin).max(margin)
             } else {
                 (spawn.x + block_center.x + margin).min(border.x - margin)
             };
+            if !start_with_units {
+                let main = spawn;
+                let side = if spawn.x < border.x / s!(2) { s!(1) } else { s!(-1) };
+                assert!(game.place_building(team, main, BuildingType::Headquarters.kind(game.building_unit_cap)), "HQ spawn blocked");
+                for (dy, kind) in [(-margin, gatherer), (margin, producer)] {
+                    assert!(game.place_building(team, SimVec2::new(spawn.x + side * s!(56), spawn.y + dy), kind), "base spawn blocked");
+                }
+                continue;
+            }
             for (dy, kind) in [(-margin, gatherer), (margin, producer)] {
                 // left out if a wall is in the way
                 game.place_building(team, SimVec2::new(x, spawn.y + dy), kind);
@@ -230,11 +253,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn procedural_matches_match_seed_and_only_spawn_participants() {
+        let config = Config::default();
+        let a = TestWorld::with_players(config, 2, 12345);
+        let b = TestWorld::with_players(config, 2, 12345);
+        let c = TestWorld::with_players(config, 2, 54321);
+        assert_eq!(a.game.state_hash(), b.game.state_hash());
+        assert_ne!(a.game.state_hash(), c.game.state_hash());
+        assert_eq!(a.game.buildings().len(), 6);
+        for &team in &a.teams[2..] {
+            assert_eq!(a.game.resources(team), 0);
+            assert!(!a.game.is_active(team));
+        }
+        assert!(a.game.buildings().iter().all(|b| a.teams[..2].contains(&b.team)));
+    }
+
+    #[test]
     fn normal_matches_start_with_no_units_or_opening_orders() {
         let mut world = TestWorld::new(Config::default());
         assert!(world.units.iter().all(Vec::is_empty));
         assert_eq!(world.game.entities.query::<&Unit>().iter().count(), 0);
-        assert_eq!(world.game.buildings().len(), TEAM_COUNT * 2);
+        assert_eq!(world.game.buildings().len(), TEAM_COUNT * 3);
         assert_eq!(world.game.building_unit_cap, 800);
         for team in world.teams { assert_eq!(world.game.resources(team), 150); }
         for _ in 0..50 { world.game.update(); }

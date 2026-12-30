@@ -31,6 +31,7 @@ pub struct Team;
 /// What a unit has been told to do, oldest first
 #[derive(Default, Debug, Clone)]
 pub struct Tasks {
+    pub(super) engaged: bool,
     pub(super) queue: VecDeque<OrderId>,
     /// The order being steered by. Lags behind while a new field is built
     pub(super) following: Option<OrderId>,

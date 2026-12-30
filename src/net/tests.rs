@@ -84,3 +84,53 @@ fn two_peers_stay_identical() {
     assert_eq!(hashes[0], hashes[1]);
     assert!(clients.iter().all(|c| c.desync.is_none()));
 }
+
+#[test]
+fn seeded_two_player_match_starts_with_only_two_bases() {
+    let config = Config { width: 960, height: 544, units_per_team: 25 };
+    let server = Server::spawn("127.0.0.1:0".parse().unwrap(), 2, config).unwrap();
+    let mut clients: Vec<_> = (0..2).map(|_| Client::connect(server.address()).unwrap()).collect();
+    let mut worlds: [Option<TestWorld>; 2] = [None, None];
+    let mut hashes = [Vec::new(), Vec::new()];
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hashes.iter().any(|h| h.len() < 65) {
+        assert!(Instant::now() < deadline, "timed out");
+        for ((client, world), hashes) in clients.iter_mut().zip(&mut worlds).zip(&mut hashes) {
+            client.poll().unwrap();
+            if world.is_none() {
+                *world = client.start().map(|start| {
+                    assert_eq!(start.players, 2);
+                    let world = TestWorld::with_players(start.config, start.players, start.seed);
+                    assert_eq!(world.game.buildings().len(), 6);
+                    assert!(!world.game.is_active(world.teams[2]));
+                    world
+                });
+            }
+            if let Some(world) = world {
+                let player = client.start().unwrap().player;
+                let team = world.teams[player];
+                while hashes.len() < 65 && client.step(world) {
+                    hashes.push(world.game.state_hash());
+                    if hashes.len() == 5 {
+                        let producer = world.game.buildings().iter().find(|b| b.team == team && matches!(b.kind, BuildingKind::Producer { .. })).unwrap();
+                        let id = producer.id;
+                        let rally = producer.min + SimVec2::from_ints(16, 48);
+                        client.send_command(&Command::Rally { team, buildings:vec![id], destination:rally });
+                        client.send_command(&Command::QueueBuildingTasks { team, buildings:vec![id], task:BuildingTask::MakeUnit, count:1 });
+                    }
+                    if hashes.len() == 55 && player == 0 {
+                        let hq = world.game.buildings().iter().find(|b| b.team == team && matches!(b.kind, BuildingKind::Headquarters)).unwrap().id;
+                        client.send_command(&Command::DeleteBuildings { team, buildings:vec![hq] });
+                    }
+                }
+            }
+            client.flush().unwrap();
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(hashes[0], hashes[1]);
+    for world in worlds.iter().flatten() {
+        assert_eq!(world.game.winner(), Some(world.teams[1]));
+        assert_eq!(world.game.buildings().len(), 5);
+    }
+}

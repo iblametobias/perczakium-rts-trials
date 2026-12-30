@@ -101,7 +101,11 @@ impl Selection {
     /// All current units share one type. Buildings use their real building type.
     pub fn select_visible_like(&mut self, game: &mut Game, team: hecs::Entity, hit: SelectionHit, a: Vec2, b: Vec2, mode: SelectMode) {
         match hit {
-            SelectionHit::Unit(_) => self.select_visible(game, team, a, b, mode),
+            SelectionHit::Unit(id) => {
+                let splash = game.entities.get::<&crate::game::Weapons>(id).is_ok_and(|w| w.splash);
+                let units = game.units_in(team, to_sim(a), to_sim(b));
+                self.apply_units(units.into_iter().filter(|&id| game.entities.get::<&crate::game::Weapons>(id).is_ok_and(|w| w.splash) == splash), mode);
+            }
             SelectionHit::Building(id) => {
                 let Some(building) = game.building(id) else { return };
                 let kind = building.building_type();

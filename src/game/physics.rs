@@ -117,6 +117,7 @@ impl Game {
                     let flow = tasks.following.and_then(|id| flows.get(&id));
                     let post = tasks.active_post();
                     let task = match post {
+                        _ if tasks.engaged => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Seek => {
                             ((post.position - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1.0))
@@ -139,7 +140,7 @@ impl Game {
                         }),
                     };
 
-                    let docking = post.is_some_and(|post| {
+                    let docking = !tasks.engaged && post.is_some_and(|post| {
                         post.phase != PostPhase::Travel
                             && pos.0.distance_squared(post.position)
                                 <= POST_DOCK_RADIUS * POST_DOCK_RADIUS

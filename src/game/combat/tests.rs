@@ -172,6 +172,7 @@ fn hash_covers_combat_state() {
         .ranged_cooldown = 3;
     changed(&game);
     game.projectiles.push(Projectile {
+        splash: false,
         position: SimVec2::ZERO,
         previous: SimVec2::ZERO,
         velocity: SimVec2::X,
@@ -251,4 +252,53 @@ fn wall_shields_buildings_and_friendly_buildings_are_not_targeted() {
     run(&mut game, 20);
     assert_eq!(game.building(id).unwrap().health.current, s!(300));
     assert_eq!(game.building(friendly).unwrap().health.current, s!(300));
+}
+
+#[test]
+fn attack_move_engages_and_resumes_after_target_dies() {
+    let (mut game, a, b) = game();
+    let attacker = unit(&mut game, a, 60, SHOOTER);
+    let enemy = unit(&mut game, b, 90, NONE);
+    game.entities.get::<&mut Health>(enemy).unwrap().current = s!(10);
+    game.attack_move(vec![attacker], SimVec2::from_ints(230, 100), false);
+    run(&mut game, 15);
+    assert!(!game.entities.contains(enemy));
+    run(&mut game, 200);
+    assert!(game.entities.get::<&Position>(attacker).unwrap().0.x > s!(160));
+}
+
+#[test]
+fn explicit_target_ignores_closer_enemy_and_finishes_on_death() {
+    let (mut game, a, b) = game();
+    let attacker = unit(&mut game, a, 60, SHOOTER);
+    let closer = game.spawn_unit(SimVec2::from_ints(60, 80), TeamMember(b));
+    game.entities.insert_one(closer, NONE).unwrap();
+    let enemy = unit(&mut game, b, 90, NONE);
+    game.entities.get::<&mut Health>(enemy).unwrap().current = s!(10);
+    game.attack_target(vec![attacker], AttackTarget::Unit(enemy), false);
+    run(&mut game, 9);
+    assert!(!game.entities.contains(enemy));
+    assert_eq!(health(&game, closer), s!(100));
+    assert!(game.entities.get::<&Tasks>(attacker).unwrap().queue.is_empty());
+}
+
+#[test]
+fn cannon_two_hits_and_inverse_square_damage() {
+    assert_eq!(splash_damage(s!(50), s!(0)), s!(50));
+    assert_eq!(splash_damage(s!(50), s!(64)), s!(50));
+    assert_eq!(splash_damage(s!(50), s!(256)), s!(12.5));
+    assert_eq!(splash_damage(s!(50), s!(1024)), s!(3.125));
+    let (mut game, a, b) = game();
+    let cannon = game.spawn_cannon(SimVec2::from_ints(40,100), TeamMember(a));
+    let enemy = unit(&mut game, b, 120, NONE);
+    let nearby = game.spawn_unit(SimVec2::from_ints(120,116), TeamMember(b));
+    game.entities.insert_one(nearby, NONE).unwrap();
+    let friend = unit(&mut game, a, 140, NONE);
+    game.attack_target(vec![cannon], AttackTarget::Unit(enemy), false);
+    run(&mut game, 10);
+    assert_eq!(health(&game, enemy), s!(50));
+    assert!(health(&game, nearby) < s!(100) && health(&game, nearby) > s!(50));
+    assert_eq!(health(&game, friend), s!(100));
+    run(&mut game, 60);
+    assert!(!game.entities.contains(enemy));
 }

@@ -13,6 +13,10 @@ pub enum Command {
         destination: SimVec2,
         append: bool,
     },
+    AttackMove { units: Vec<hecs::Entity>, destination: SimVec2, append: bool },
+    AttackTarget { units: Vec<hecs::Entity>, target: super::AttackTarget, append: bool },
+    Rally { team: hecs::Entity, buildings: Vec<BuildingId>, destination: SimVec2 },
+    DeleteBuildings { team: hecs::Entity, buildings: Vec<BuildingId> },
     ClearOrders {
         units: Vec<hecs::Entity>,
     },
@@ -44,8 +48,11 @@ impl Command {
             *count = (*count).min(10);
             return;
         }
+        if let Self::Rally { buildings, .. } | Self::DeleteBuildings { buildings, .. } = self {
+            buildings.sort_unstable(); buildings.dedup(); return;
+        }
         let units = match self {
-            Self::Order { units, .. } | Self::ClearOrders { units } => units,
+            Self::Order { units, .. } | Self::AttackMove { units, .. } | Self::AttackTarget { units, .. } | Self::ClearOrders { units } => units,
             _ => return,
         };
         units.sort_unstable();
@@ -109,6 +116,10 @@ impl Game {
                     destination,
                     append,
                 } => self.order(units, destination, append),
+                Command::AttackMove { units, destination, append } => self.attack_move(units, destination, append),
+                Command::AttackTarget { units, target, append } => self.attack_target(units, target, append),
+                Command::Rally { team, buildings, destination } => self.set_rally(team, &buildings, destination),
+                Command::DeleteBuildings { team, buildings } => self.delete_buildings(team, &buildings),
                 Command::ClearOrders { units } => self.clear_orders(units),
                 Command::SetTeamTask { team, destination } => self.set_task(destination, team),
                 Command::ClearTeamTask { team } => self.unset_task(team),

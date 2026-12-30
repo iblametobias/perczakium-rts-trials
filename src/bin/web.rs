@@ -8,8 +8,8 @@ use std::{
 };
 
 use perczakium_rts_trials::{
-    example::{Config, TEAM_COUNT, TEST_UNIT_HEALTH, TEST_UNIT_SPEED, TEST_UNIT_WEAPONS, TestWorld},
-    game::{Building, BuildingKind, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit},
+    example::{CANNON_WEAPONS, Config, TEAM_COUNT, TEST_UNIT_HEALTH, TEST_UNIT_SPEED, TEST_UNIT_WEAPONS, TestWorld},
+    game::{Building, Weapons, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -84,13 +84,13 @@ fn map_dimensions(map_preset: usize, portrait: bool) -> (i32, i32) {
     if portrait { (height, width) } else { (width, height) }
 }
 
-fn create_state(total_units: usize, map_preset: usize, portrait: bool) -> ServerState {
+fn create_state(total_units: usize, map_preset: usize, portrait: bool, players: usize) -> ServerState {
     let (world_width, world_height) = map_dimensions(map_preset, portrait);
-    let world = TestWorld::new(Config {
+    let world = TestWorld::with_players(Config {
         width: world_width,
         height: world_height,
         units_per_team: i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32"),
-    });
+    }, players, perczakium_rts_trials::example::fresh_seed());
     let mut unit_entities = Vec::with_capacity(total_units);
     let mut unit_teams = Vec::with_capacity(total_units);
     let mut unit_ids = HashMap::with_capacity(total_units);
@@ -148,11 +148,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
     }
 
     let mut units = Vec::with_capacity(state.unit_entities.len());
-    for (entity, position, health) in state
+    for (entity, position, health, weapons) in state
         .world
         .game
         .entities
-        .query_mut::<(hecs::Entity, &Position, Option<&Health>)>()
+        .query_mut::<(hecs::Entity, &Position, Option<&Health>, Option<&Weapons>)>()
     {
         let Some(&id) = state.unit_ids.get(&entity) else {
             continue;
@@ -163,10 +163,8 @@ fn snapshot_json(state: &mut ServerState) -> String {
             team,
             position.0.x.to_num::<f32>(),
             position.0.y.to_num::<f32>(),
-            // sent for the wounded only
-            health
-                .filter(|h| h.current < h.max)
-                .map(|h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
+            health.map_or(1.0, |h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
+            u8::from(weapons.is_some_and(|w| w.splash)),
         ));
     }
     units.sort_unstable_by_key(|unit| unit.0);
@@ -186,15 +184,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
         state.metrics.tick_peak_ms,
         walls
     );
-    for (index, (id, team, x, y, health)) in units.into_iter().enumerate() {
+    for (index, (id, team, x, y, health, kind)) in units.into_iter().enumerate() {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[{id},{team},{x:.3},{y:.3}");
-        if let Some(health) = health {
-            let _ = write!(json, ",{health:.4}");
-        }
-        json.push(']');
+        let _ = write!(json, "[{id},{team},{x:.3},{y:.3},{health:.4},{kind}]");
     }
     json.push_str("],\"shots\":[");
     for (index, shot) in state.world.game.projectiles().iter().enumerate() {
@@ -213,10 +207,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let team = state.world.teams.iter().position(|&t| t == b.team).unwrap_or(0);
         let x = b.min.x.to_num::<f32>();
         let y = b.min.y.to_num::<f32>();
-        let producer = u8::from(matches!(b.kind, BuildingKind::Producer { .. }));
+        let kind = match b.building_type() { BuildingType::Gatherer => 0, BuildingType::Producer => 1, BuildingType::Headquarters => 2 };
+        let rally = b.rally.map_or("null".to_owned(), |p| format!("[{},{}]", p.x.to_num::<f32>(), p.y.to_num::<f32>()));
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
-        let _ = write!(json, "[{team},{x},{y},{producer},{},{hp},{max_hp},{},{}]", b.id, b.tasks.len(), b.timer);
+        let _ = write!(json, "[{team},{x},{y},{kind},{},{hp},{max_hp},{},{},{},{rally}]", b.id, b.tasks.len(), b.timer, b.footprint().to_num::<f32>());
     }
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
     let melee = TEST_UNIT_WEAPONS.melee.expect("test unit melee");
@@ -227,9 +222,16 @@ fn snapshot_json(state: &mut ServerState) -> String {
         melee.damage.to_num::<f32>(), melee.range.to_num::<f32>(), melee.reload as f32 / TICKS_PER_SECOND as f32,
         ranged.damage.to_num::<f32>(), ranged.range.to_num::<f32>(), ranged.reload as f32 / TICKS_PER_SECOND as f32
     );
+    let cannon = CANNON_WEAPONS.ranged.unwrap().attack;
+    let cannon_stats = format!("{{\"maxHp\":{},\"speed\":{},\"melee\":null,\"ranged\":[{},{},{}]}}",
+        TEST_UNIT_HEALTH.max.to_num::<f32>(), TEST_UNIT_SPEED.to_num::<f32>(),
+        cannon.damage.to_num::<f32>(), cannon.range.to_num::<f32>(), cannon.reload as f32 / TICKS_PER_SECOND as f32);
+    let winner = state.world.game.winner().and_then(|t| state.world.teams.iter().position(|&id| id == t)).map_or("null".to_owned(), |i| i.to_string());
+    let active = state.world.teams.map(|t| state.world.game.is_active(t).to_string()).join(",");
+    let finished = state.world.game.match_finished();
     let _ = write!(
         json,
-        "],\"buildingSize\":{},\"resources\":[{}],\"unitStats\":{},\"teamCap\":{}}}",
+        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"cannonStats\":{cannon_stats},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":{},\"teamCap\":{}}}",
         Building::size().to_num::<f32>(),
         resources.join(","), unit_stats, state.world.game.building_unit_cap
     );
@@ -334,7 +336,9 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             if map_preset > 4 {
                 return Err("mapPreset must be between 0 and 4".to_owned());
             }
-            *state = create_state(total_units, map_preset, portrait);
+            let players = integer_field(body, "players").unwrap_or(TEAM_COUNT);
+            if !(1..=TEAM_COUNT).contains(&players) { return Err("invalid player count".into()); }
+            *state = create_state(total_units, map_preset, portrait, players);
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/order" => {
@@ -346,15 +350,15 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let append = bool_field(body, "append")?;
             let ids = ids_field(body, "units")?;
             let units = selected_entities(&state, team, &ids);
-            state
-                .world
-                .game
-                .queue_next_command(Command::Order {
-                    units,
-                    destination,
-                    append,
-                })
-                .map_err(|error| error.to_string())?;
+            let owner = state.world.teams[team];
+            if !state.world.game.is_active(owner) { return Err("team is not active".into()); }
+            let attack = bool_field(body, "attack").unwrap_or(false);
+            let command = if attack {
+                Command::AttackMove { units, destination, append }
+            } else if let Some(target) = state.world.game.attack_target_at(owner, destination, SimScalar::strict_from_num(number_field(body, "reach").unwrap_or(2.0).clamp(0.0, 100.0))) {
+                Command::AttackTarget { units, target, append }
+            } else { Command::Order { units, destination, append } };
+            state.world.game.queue_next_command(command).map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/cycle" => {
@@ -384,9 +388,23 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("building footprint is blocked".to_owned());
             }
             let team = state.world.teams[team];
+            if !state.world.game.is_active(team) { return Err("team is not active".into()); }
             if state.world.game.resources(team) < kind.cost() { return Err("not enough resources".to_owned()); }
             state.world.game.queue_next_command(Command::PlaceBuilding { team, center, kind })
                 .map_err(|error| error.to_string())?;
+            Ok("{\"ok\":true}".to_owned())
+        }
+        "/api/rally" | "/api/delete-buildings" => {
+            let team = integer_field(body, "team")?;
+            if team >= TEAM_COUNT { return Err("select a team first".into()); }
+            let team = state.world.teams[team];
+            if !state.world.game.is_active(team) { return Err("team is not active".into()); }
+            let buildings = ids_field(body, "buildings")?.into_iter()
+                .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned())).collect::<Result<Vec<_>, _>>()?;
+            let command = if path == "/api/rally" {
+                Command::Rally { team, buildings, destination: world_position(body, state.world_width, state.world_height)? }
+            } else { Command::DeleteBuildings { team, buildings } };
+            state.world.game.queue_next_command(command).map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/building-task" => {
@@ -396,12 +414,13 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let buildings = ids_field(body, "buildings")?.into_iter()
                 .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned()))
                 .collect::<Result<Vec<_>, _>>()?;
+            let task = match integer_field(body, "task").unwrap_or(0) { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, _ => return Err("unknown task".into()) };
             let count = integer_field(body, "count")?;
             if !(1..=10).contains(&count) { return Err("count must be 1 through 10".to_owned()); }
-            if !buildings.iter().any(|&id| state.world.game.can_queue_building_task(team, id)) {
+            if !buildings.iter().any(|&id| state.world.game.can_queue_task(team, id, task)) {
                 return Err("building unavailable, population cap reached, or not enough resources".to_owned());
             }
-            state.world.game.queue_next_command(Command::QueueBuildingTasks { team, buildings, task: BuildingTask::MakeUnit, count: count as u8 })
+            state.world.game.queue_next_command(Command::QueueBuildingTasks { team, buildings, task, count: count as u8 })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
@@ -537,6 +556,7 @@ fn main() -> std::io::Result<()> {
         Config::default().units_per_team as usize * TEAM_COUNT,
         DEFAULT_MAP_PRESET,
         false,
+        TEAM_COUNT,
     )));
     let simulation_state = Arc::clone(&state);
     thread::spawn(move || {

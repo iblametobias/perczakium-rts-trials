@@ -13,7 +13,11 @@ use super::{Collider, Game, Health, Position, Team, TeamMember, Unit};
 pub type BuildingId = u32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BuildingTask { MakeUnit }
+pub enum BuildingTask { MakeUnit, MakeCannon }
+
+impl BuildingTask {
+    pub fn cost(self, base: u32) -> u32 { match self { Self::MakeUnit => base, Self::MakeCannon => base.saturating_mul(100) } }
+}
 
 /// Side of a building's footprint in tiles
 const SIZE_TILES: i32 = 4;
@@ -29,30 +33,34 @@ const SPAWN_RINGS: i32 = 3;
 pub enum BuildingType {
     Gatherer,
     Producer,
+    Headquarters,
 }
 
 impl BuildingType {
     pub fn kind(self, unit_cap: u32) -> BuildingKind {
         match self {
-            Self::Gatherer => BuildingKind::Gatherer { amount: 25, interval: 100 },
+            Self::Gatherer => BuildingKind::Gatherer { amount: 25, interval: 200 },
             Self::Producer => BuildingKind::Producer { cost: 10, build_ticks: 40, unit_cap },
+            Self::Headquarters => BuildingKind::Headquarters,
         }
     }
 
     pub fn cost(self) -> u32 {
-        match self { Self::Gatherer => 50, Self::Producer => 100 }
+        match self { Self::Gatherer => 50, Self::Producer => 100, Self::Headquarters => 0 }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Gatherer => "Gatherer",
             Self::Producer => "Producer",
+            Self::Headquarters => "Headquarters",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum BuildingKind {
+    Headquarters,
     /// Adds `amount` to the team's resources every `interval` ticks
     Gatherer { amount: u32, interval: u32 },
     /// Paid MakeUnit tasks take `build_ticks` and reserve population slots.
@@ -74,6 +82,8 @@ pub struct Building {
     pub min: SimVec2,
     /// Ticks until the next payout or unit
     pub timer: u32,
+    pub rally: Option<SimVec2>,
+    rally_order: Option<super::OrderId>,
 }
 
 impl Building {
@@ -81,15 +91,18 @@ impl Building {
         TILE_SIZE * SimScalar::strict_from_num(SIZE_TILES)
     }
 
+    pub fn footprint(&self) -> SimScalar { Self::size() * if matches!(self.kind, BuildingKind::Headquarters) { s!(2) } else { s!(1) } }
+
     pub fn building_type(&self) -> BuildingType {
         match self.kind {
+            BuildingKind::Headquarters => BuildingType::Headquarters,
             BuildingKind::Gatherer { .. } => BuildingType::Gatherer,
             BuildingKind::Producer { .. } => BuildingType::Producer,
         }
     }
 
     pub fn max(&self) -> SimVec2 {
-        self.min + SimVec2::splat(Self::size())
+        self.min + SimVec2::splat(self.footprint())
     }
 
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
@@ -98,6 +111,7 @@ impl Building {
         self.health.max.to_bits().hash(hash);
         self.team.to_bits().get().hash(hash);
         match self.kind {
+            BuildingKind::Headquarters => 2u8.hash(hash),
             BuildingKind::Gatherer { amount, interval } => {
                 (0u8, amount, interval).hash(hash);
             }
@@ -110,8 +124,11 @@ impl Building {
         self.min.x.to_bits().hash(hash);
         self.min.y.to_bits().hash(hash);
         self.timer.hash(hash);
+        self.rally_order.hash(hash);
+        self.rally.is_some().hash(hash);
+        if let Some(p) = self.rally { super::determinism::hash_vec2(p, hash); }
         self.tasks.len().hash(hash);
-        for task in &self.tasks { match task { BuildingTask::MakeUnit => 0u8.hash(hash) } }
+        for task in &self.tasks { match task { BuildingTask::MakeUnit => 0u8.hash(hash), BuildingTask::MakeCannon => 1u8.hash(hash) } }
     }
 }
 
@@ -141,20 +158,28 @@ impl Game {
 
     /// Corner of the same tile-aligned footprint used by placement and preview.
     pub fn building_min(&self, center: SimVec2) -> SimVec2 {
-        let half = SimVec2::splat(Building::size() / s!(2));
+        self.building_min_sized(center, SIZE_TILES)
+    }
+
+    fn building_min_sized(&self, center: SimVec2, side: i32) -> SimVec2 {
+        let half = SimVec2::splat(TILE_SIZE * SimScalar::strict_from_num(side) / s!(2));
         self.map.tiles.tile_to_position(self.map.tiles.position_to_tile(center - half))
     }
 
     /// Reject walls, partial edge tiles and any intersecting unit collider.
     pub fn can_place_building(&self, center: SimVec2) -> bool {
+        self.can_place_sized(center, SIZE_TILES)
+    }
+
+    fn can_place_sized(&self, center: SimVec2, side: i32) -> bool {
         if !center.in_world_range() { return false; }
-        let min = self.building_min(center);
-        let max = min + SimVec2::splat(Building::size());
+        let min = self.building_min_sized(center, side);
+        let max = min + SimVec2::splat(TILE_SIZE * SimScalar::strict_from_num(side));
         if min.x < s!(0) || min.y < s!(0) || max.x > self.map_border.x || max.y > self.map_border.y {
             return false;
         }
         let first = self.map.tiles.position_to_tile(min);
-        if !(0..SIZE_TILES).all(|y| (0..SIZE_TILES).all(|x| self.map.is_open(first + ivec2(x, y)))) {
+        if !(0..side).all(|y| (0..side).all(|x| self.map.is_open(first + ivec2(x, y)))) {
             return false;
         }
         self.entities.query::<(&Position, &Collider)>().iter().all(|(pos, col)| {
@@ -166,7 +191,7 @@ impl Game {
     }
 
     pub fn buy_building(&mut self, team: hecs::Entity, center: SimVec2, kind: BuildingType) -> bool {
-        if self.resources(team) < kind.cost() { return false; }
+        if kind == BuildingType::Headquarters || self.eliminated.contains(&team) || self.resources(team) < kind.cost() { return false; }
         if !self.place_building(team, center, kind.kind(self.building_unit_cap)) { return false; }
         *self.resources.entry(team).or_default() -= kind.cost();
         true
@@ -179,13 +204,14 @@ impl Game {
         center: SimVec2,
         kind: BuildingKind,
     ) -> bool {
-        if self.entities.get::<&Team>(team).is_err() || !self.can_place_building(center) {
+        let side = if matches!(kind, BuildingKind::Headquarters) { SIZE_TILES * 2 } else { SIZE_TILES };
+        if self.entities.get::<&Team>(team).is_err() || !self.can_place_sized(center, side) {
             return false;
         }
-        let first = self.map.tiles.position_to_tile(self.building_min(center));
+        let first = self.map.tiles.position_to_tile(self.building_min_sized(center, side));
         let tiles = || {
-            (0..SIZE_TILES)
-                .flat_map(move |y| (0..SIZE_TILES).map(move |x| first + ivec2(x, y)))
+            (0..side)
+                .flat_map(move |y| (0..side).map(move |x| first + ivec2(x, y)))
         };
         let id = self.next_building_id;
         self.next_building_id = id.checked_add(1).expect("building id exhausted");
@@ -198,11 +224,12 @@ impl Game {
 
         let timer = match kind {
             BuildingKind::Gatherer { interval, .. } => interval,
-            BuildingKind::Producer { .. } => 0,
+            BuildingKind::Producer { .. } | BuildingKind::Headquarters => 0,
         };
         let hp = match kind {
             BuildingKind::Gatherer { .. } => s!(300),
             BuildingKind::Producer { .. } => s!(500),
+            BuildingKind::Headquarters => s!(2000),
         };
         self.buildings.push(Building {
             id,
@@ -212,7 +239,10 @@ impl Game {
             kind,
             min: self.map.tiles.tile_to_position(first),
             timer,
+            rally: None,
+            rally_order: None,
         });
+        if matches!(kind, BuildingKind::Headquarters) { self.participants.insert(team); }
         true
     }
 
@@ -225,10 +255,21 @@ impl Game {
         let b = &mut self.buildings[i];
         b.health.current = (b.health.current - damage).max(s!(0));
         if b.health.current > s!(0) { return; }
+        self.remove_building(i);
+    }
+
+    fn remove_building(&mut self, i: usize) {
         let b = self.buildings.remove(i);
+        if matches!(b.kind, BuildingKind::Headquarters) {
+            self.eliminated.insert(b.team);
+            for (member, tasks) in self.entities.query_mut::<(&TeamMember, &mut super::Tasks)>() {
+                if member.0 == b.team { *tasks = Default::default(); }
+            }
+        }
+        let side = (b.footprint() / TILE_SIZE).to_num::<i32>();
         let first = self.map.tiles.position_to_tile(b.min);
-        for y in 0..SIZE_TILES {
-            for x in 0..SIZE_TILES {
+        for y in 0..side {
+            for x in 0..side {
                 let i = self.map.tiles.tile_to_index(first + ivec2(x, y)).expect("building tile");
                 self.building_tiles.remove(&i);
                 self.map.tiles[i] = Tile::Open;
@@ -237,17 +278,44 @@ impl Game {
         self.map_dirty = true;
     }
 
+    pub fn delete_buildings(&mut self, team: hecs::Entity, ids: &[BuildingId]) {
+        for id in ids {
+            if let Ok(i) = self.buildings.binary_search_by_key(id, |b| b.id)
+                && self.buildings[i].team == team {
+                self.remove_building(i);
+            }
+        }
+    }
+
+    pub fn set_rally(&mut self, team: hecs::Entity, ids: &[BuildingId], destination: SimVec2) {
+        if !destination.in_world_range() || self.eliminated.contains(&team) { return; }
+        let destination = destination.clamp(SimVec2::ZERO, self.map_border);
+        for id in ids {
+            if let Ok(i) = self.buildings.binary_search_by_key(id, |b| b.id)
+                && self.buildings[i].team == team && matches!(self.buildings[i].kind, BuildingKind::Producer { .. }) {
+                let b = &mut self.buildings[i];
+                if b.rally != Some(destination) { b.rally_order = None; }
+                b.rally = Some(destination);
+            }
+        }
+    }
+
     pub fn can_queue_building_task(&self, team: hecs::Entity, id: BuildingId) -> bool {
+        self.can_queue_task(team, id, BuildingTask::MakeUnit)
+    }
+
+    pub fn can_queue_task(&self, team: hecs::Entity, id: BuildingId, task: BuildingTask) -> bool {
         let Some(b) = self.building(id) else { return false };
-        if b.team != team { return false; }
+        if b.team != team || self.eliminated.contains(&team) { return false; }
         let BuildingKind::Producer { cost, unit_cap, .. } = b.kind else { return false };
-        self.resources(team) >= cost && self.committed_units(team) < unit_cap as usize
+        self.resources(team) >= task.cost(cost) && self.committed_units(team) < unit_cap as usize
     }
 
     /// Distribute a batch one task at a time to the shortest eligible queue.
     /// Ties prefer less time remaining, then the stable building ID.
     /// Resources and population are committed per task, so partial batches succeed.
     pub fn queue_building_tasks(&mut self, team: hecs::Entity, ids: &[BuildingId], task: BuildingTask, count: u8) -> u8 {
+        if self.eliminated.contains(&team) { return 0; }
         let mut candidates: Vec<usize> = ids.iter()
             .filter_map(|id| self.buildings.binary_search_by_key(id, |b| b.id).ok())
             .filter(|&i| self.buildings[i].team == team && matches!(self.buildings[i].kind, BuildingKind::Producer { .. }))
@@ -260,13 +328,13 @@ impl Game {
             let resources = self.resources(team);
             let Some(i) = candidates.iter().copied().filter(|&i| {
                 let BuildingKind::Producer { cost, unit_cap, .. } = self.buildings[i].kind else { return false };
-                resources >= cost && committed < unit_cap as usize
+                resources >= task.cost(cost) && committed < unit_cap as usize
             }).min_by_key(|&i| {
                 let b = &self.buildings[i];
                 (b.tasks.len(), b.timer, b.id)
             }) else { break };
             let BuildingKind::Producer { cost, build_ticks, .. } = self.buildings[i].kind else { unreachable!() };
-            *self.resources.entry(team).or_default() -= cost;
+            *self.resources.entry(team).or_default() -= task.cost(cost);
             let b = &mut self.buildings[i];
             if b.tasks.is_empty() { b.timer = build_ticks; }
             b.tasks.push_back(task);
@@ -284,6 +352,7 @@ impl Game {
     pub(super) fn update_buildings(&mut self) {
         for i in 0..self.buildings.len() {
             let b = &mut self.buildings[i];
+            if self.eliminated.contains(&b.team) { continue; }
             b.timer = b.timer.saturating_sub(1);
             match b.kind {
                 BuildingKind::Gatherer { amount, interval } if b.timer == 0 => {
@@ -291,10 +360,22 @@ impl Game {
                     *total = total.saturating_add(amount);
                     b.timer = interval;
                 }
-                BuildingKind::Producer { build_ticks, .. } if b.tasks.front() == Some(&BuildingTask::MakeUnit) && b.timer == 0 => {
-                    let (min, team) = (b.min, b.team);
+                BuildingKind::Producer { build_ticks, .. } if !b.tasks.is_empty() && b.timer == 0 => {
+                    let (min, team, task, rally, rally_order) = (b.min, b.team, *b.tasks.front().unwrap(), b.rally, b.rally_order);
                     if let Some(spot) = self.spawn_spot(min) {
-                        self.spawn_unit(spot, TeamMember(team));
+                        let unit = match task { BuildingTask::MakeUnit => self.spawn_unit(spot, TeamMember(team)), BuildingTask::MakeCannon => self.spawn_cannon(spot, TeamMember(team)) };
+                        if let Some(destination) = rally {
+                            let order = if let Some(id) = rally_order.filter(|id| self.orders.contains_key(id)) {
+                                self.entities.query_one_mut::<&mut super::Tasks>(unit).unwrap().queue.push_back(id);
+                                self.form_up(id);
+                                id
+                            } else {
+                                let id = self.next_order;
+                                self.order([unit], destination, false);
+                                id
+                            };
+                            self.buildings[i].rally_order = Some(order);
+                        }
                         let b = &mut self.buildings[i];
                         b.tasks.pop_front();
                         b.timer = if b.tasks.is_empty() { 0 } else { build_ticks };
@@ -507,5 +588,49 @@ mod tests {
         assert!(!game.place_building(team, center, GATHERER));
         game.set_tile(center, Tile::Open);
         assert!(game.map.is_wall(game.map.tiles.position_to_tile(center)));
+    }
+}
+
+#[cfg(test)]
+mod gameplay3_tests {
+    use super::*;
+
+    #[test]
+    fn headquarters_footprint_deletion_and_victory() {
+        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let a = game.spawn_team();
+        let b = game.spawn_team();
+        for (team, x) in [(a,64),(b,256)] {
+            assert!(game.place_building(team, SimVec2::from_ints(x,64), BuildingKind::Headquarters));
+        }
+        let id = game.buildings()[1].id;
+        assert_eq!(game.building(id).unwrap().footprint(), Building::size() * s!(2));
+        let min = game.building(id).unwrap().min;
+        game.delete_buildings(a, &[id]);
+        assert!(game.building(id).is_some());
+        game.damage_building(id, s!(2000));
+        assert!(game.building(id).is_none());
+        assert_eq!(game.winner(), Some(a));
+        assert!(game.match_finished());
+        assert!(game.map.is_open(game.map.tiles.position_to_tile(min)));
+    }
+
+    #[test]
+    fn rally_and_cannon_queue_reserve_resources() {
+        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let team = game.spawn_team();
+        game.set_starting_resources(team, 1010);
+        assert!(game.place_building(team, SimVec2::from_ints(64,64), BuildingKind::Producer { cost:10, build_ticks:2, unit_cap:10 }));
+        let id = game.buildings()[0].id;
+        game.set_rally(team, &[id], SimVec2::from_ints(200, 200));
+        assert_eq!(game.queue_building_tasks(team, &[id], BuildingTask::MakeCannon, 10), 1);
+        assert_eq!(game.resources(team), 10);
+        assert!(game.queue_building_task(team, id, BuildingTask::MakeUnit));
+        for _ in 0..10 { game.update(); }
+        let mut query = game.entities.query::<(&super::super::Weapons, &super::super::Tasks)>();
+        assert_eq!(query.iter().count(),2);
+        assert_eq!(query.iter().filter(|(w,t)| w.splash && !t.queue.is_empty()).count(),1);
+        let ids: std::collections::BTreeSet<_> = query.iter().filter_map(|(_,t)| t.queue.front().copied()).collect();
+        assert_eq!(ids.len(),1);
     }
 }

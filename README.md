@@ -8,10 +8,12 @@
 | Double-click a friendly unit or building | Select all friendly entities of the same type visible on screen |
 | Arrows / screen edges / middle-drag | Pan camera |
 | Mouse wheel | Zoom around cursor |
-| Click Make unit / Ctrl + click | Queue 1 / up to 10 units across selected producers |
+| Click Make unit or Make cannon / Ctrl + click | Queue 1 / up to 10 units across selected producers |
 | `Shift` + select | Add to the selection |
 | `Ctrl` + select | Remove from the selection |
-| `Right Click` | Order selected units only |
+| `Right Click` | Move units, attack clicked enemy, or set selected producers’ rally point |
+| `A` then `Right Click` | Attack-move (engage enemies in range, then continue) |
+| `Delete` | Delete selected owned buildings (deleting HQ forfeits the match) |
 | `Shift` + `Right Click` | Queue the order after the current ones |
 | `E` | Clear the queue and stop |
 | `F1` | Cycle team targets |
@@ -44,9 +46,15 @@ Everyone needs the same build. Each player controls one team; walls are shared a
 
 ## Buildings
 
-Each team starts with 150 resources, two free buildings and no units or opening orders. A Gatherer costs 50, has 300 HP and adds 25 resources every 5 s. A Producer costs 100, has 500 HP and waits for player tasks. Select a Producer and press Make unit to pay 10 resources and add a unit to its FIFO queue. A unit takes 2 s and waits if its spawn area is blocked. Production batches distribute tasks to the shortest selected producer queue first, breaking ties by time remaining, then building ID. Each accepted task commits resources and population immediately. Ctrl-click queues up to 10 total, stopping at resource or cap limits. The default cap is 800 per team, counting paid tasks. Destroyed buildings lose all queued tasks without refunds. Enemy units attack buildings with their usual weapons when no enemy unit is in the weapon's range. Walls and friendly buildings block projectiles; destroyed buildings release their tiles and trigger flow-field rebuilding.
+Each participating team starts with 150 resources, a Headquarters, a Gatherer, a Producer and no units or opening orders. A Gatherer costs 50, has 300 HP and adds 25 resources every 10 s. A Producer costs 100, has 500 HP and waits for player tasks. Select a Producer and press Make unit to pay 10 resources and add a unit to its FIFO queue. A unit takes 2 s and waits if its spawn area is blocked. Production batches distribute tasks to the shortest selected producer queue first, breaking ties by time remaining, then building ID. Each accepted task commits resources and population immediately. Ctrl-click queues up to 10 total, stopping at resource or cap limits. The default cap is 800 per team, counting paid tasks. Destroyed buildings lose all queued tasks without refunds. Enemy units attack buildings with their usual weapons when no enemy unit is in the weapon's range. Walls and friendly buildings block projectiles; destroyed buildings release their tiles and trigger flow-field rebuilding.
 
 Choose a team, then a building in the palette or press G/P. The green or red preview reflects affordability and the tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases execute instantly at the scheduled tick if the footprint is clear and the team has resources. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
+
+The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. It cannot be purchased. Losing it eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
+
+Right-click with producers selected to set their rally points. Newly produced units automatically move there, sharing a flow field per producer. Cannon production costs 1,000 resources and takes 2 s. A cannon has 100 HP, 400 world units (50 tiles) of range, a 3 s reload and 50 nominal damage at one tile. Splash is capped at 50 inside one tile, then follows inverse-square falloff out to six tiles. It damages enemies only, including buildings.
+
+Normal matches generate terrain from two fixed-point 2D Perlin FBM fields, with clear spawn zones and connected spawn areas. The multiplayer host sends the map seed and participant count in the start message. The offline/web sandbox supports up to four manually controlled teams. The stress fixture retains the original walls and pre-spawned armies.
 
 ## Formations
 
@@ -62,9 +70,9 @@ cargo run --release --bin web
 
 Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, per-team population cap presets (200 to 5000), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
 
-Browser controls: `1`-`4` control a team, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues an order, `Shift` + right-click queues it, `E` stops the selected units, `F1` cycles team targets, `B` builds walls, `V` erases walls, arrow keys, screen edges and middle-drag pan, and the wheel zooms.
+Browser controls: `1`-`4` control a team, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, A then right-click attack-moves, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `F1` cycles team targets, `B` builds walls, `V` erases walls, arrow keys, screen edges and middle-drag pan, and the wheel zooms.
 
-Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` (tap to order, with a `Queue` toggle), `Wall` and `Erase`. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
+Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Wall` and `Erase`. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
 
 The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, pass a bind address explicitly:
 

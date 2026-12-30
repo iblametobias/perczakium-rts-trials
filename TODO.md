@@ -13,7 +13,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [ ] Define unit types with different costs, health, speed, size and weapons
   - [ ] Start with basic melee, ranged and fast units
   - [ ] Account for mixed movement speeds and collider sizes in formations and pathfinding
-- [ ] Attack-move, explicit attack targets and engagement behavior
+- [x] Attack-move, explicit attack targets and engagement behavior
+- [x] Cannon area-damage test unit
 - [x] Stop and clear queued orders
 - [ ] Hold-position behavior
 - [ ] Balance unit costs, combat statistics and movement speeds
@@ -33,7 +34,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
   - [x] Multi-building queues and Ctrl-click batches (up to 10)
   - [ ] Select unit type and cancel production
   - [x] Validate resources and population limits
-  - [ ] Set rally points
+  - [x] Set rally points
+- [x] Delete owned buildings
 - [x] Define the initial economy and population rules
 
 ### UI and controls
@@ -54,11 +56,11 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [ ] Keep HUD layout and input independent of the future rendering backend
 
 ### Match flow
-- [ ] Separate playable scenarios from the benchmark/demo world
+- [x] Separate playable scenarios from the benchmark/demo world
 - [x] Define starting bases, resources, units and spawn positions
 - [x] Remove automatic opening orders from normal matches
 - [ ] Assign players and teams through match settings
-- [ ] Define victory, defeat and elimination conditions
+- [x] Define victory, defeat and elimination conditions
 - [ ] End-of-match screen and return to lobby
 - [ ] Playtest a complete two-player match and iterate on balance
 
@@ -84,9 +86,9 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [ ] More unit and building roles
 - [ ] Technology, upgrades and progression
 - [ ] AI opponents and skirmish mode
-- [ ] Map/scenario generation or editor
+- [x] Procedural, seeded map generation and tile editing
 - [ ] Replay and spectator support
-- [ ] Bring the web viewer up to date with the new gameplay commands and HUD
+- [x] Bring the web viewer up to date with the gameplay part 3 commands and HUD
 
 ## Technical backlog
 

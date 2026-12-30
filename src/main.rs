@@ -4,7 +4,7 @@ use macroquad::{color::colors, input, math::{Rect, Vec2}, shapes, text};
 use perczakium_rts_trials::{
     camera::Camera,
     example::{Config, TEAM_COUNT, TEST_UNIT_SPEED, TestWorld},
-    game::{Building, BuildingKind, BuildingTask, BuildingType, Command, Game, Health, Renderer, Weapons},
+    game::{BuildingKind, BuildingTask, BuildingType, Command, Game, Health, Renderer, Weapons},
     map::Tile,
     net::{Client, DEFAULT_PORT, Server},
     presentation::{to_screen, to_sim},
@@ -70,6 +70,8 @@ async fn main() {
 
     let mut config = Config::default();
     let mut player = None;
+    let mut players = 4;
+    let mut seed = perczakium_rts_trials::example::fresh_seed();
     if let Some(client) = &mut net {
         loop {
             if input::is_quit_requested() | input::is_key_pressed(input::KeyCode::Escape) {
@@ -81,6 +83,8 @@ async fn main() {
             if let Some(start) = client.start() {
                 config = start.config;
                 player = Some(start.player);
+                players = start.players;
+                seed = start.seed;
                 break;
             }
             text::draw_text("Waiting for players...", 22.0, 40.0, 30.0, colors::WHITE);
@@ -89,7 +93,7 @@ async fn main() {
     }
     let mut net_error = None;
 
-    let mut scene = TestWorld::new(config);
+    let mut scene = TestWorld::with_players(config, players, seed);
     let map_border = to_screen(scene.border);
     let mut renderer = Renderer::default();
     let mut camera = Camera::new(map_border / 2.0);
@@ -108,6 +112,7 @@ async fn main() {
     let mut placement = None;
     let mut last_click: Option<(f64, SelectionHit, Vec2)> = None;
     let mut pan_last: Option<Vec2> = None;
+    let mut attack_mode = false;
 
     let unit_count = scene
         .game
@@ -120,7 +125,9 @@ async fn main() {
     loop {
         display_size = macroquad::miniquad::window::screen_size().into();
 
-        let cancel = input::is_key_pressed(input::KeyCode::Escape) && placement.is_some();
+        let cancel = input::is_key_pressed(input::KeyCode::Escape) && (placement.is_some() || attack_mode);
+        if cancel { attack_mode = false; }
+        if input::is_key_pressed(input::KeyCode::A) && placement.is_none() { attack_mode = !attack_mode; }
         if cancel { placement = None; }
         if input::is_quit_requested() || (input::is_key_pressed(input::KeyCode::Escape) && !cancel) {
             let perf = update_manager.take_profiler().get_stats();
@@ -172,8 +179,9 @@ async fn main() {
         let task_button = Rect::new((display_size.x - 300.0).max(0.0), (display_size.y - 100.0).max(0.0), 292.0, 40.0);
         let producer_selected = !selection.buildings.is_empty() && selection.buildings.iter().all(|&id|
             scene.game.building(id).is_some_and(|b| matches!(b.kind, BuildingKind::Producer { .. })));
+        let cannon_button = Rect::new(task_button.x, task_button.y + 44.0, task_button.w, 36.0);
         let building_panel = !selection.buildings.is_empty() && placement.is_none();
-        let over_task_ui = building_panel && task_button.contains(mouse);
+        let over_task_ui = building_panel && (task_button.contains(mouse) || (producer_selected && cannon_button.contains(mouse)));
         let unit_panel = unit_info_rect(display_size);
         let over_unit_ui = placement.is_none() && selection.units.len() == 1 && unit_panel.contains(mouse);
         let over_build_ui = currently_selected.is_some() && (over_task_ui || over_unit_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
@@ -253,7 +261,7 @@ async fn main() {
 
         // left click or drag selects: shift adds, ctrl removes
         // right click orders (shift queues), E clears the queue
-        if let Some(selected) = currently_selected {
+        if let Some(selected) = currently_selected.filter(|&i| scene.game.is_active(scene.teams[i]) && !scene.game.match_finished()) {
             let team = scene.teams[selected];
             let mouse = Vec2::from(input::mouse_position());
             let world = camera.to_world_position(mouse);
@@ -262,6 +270,9 @@ async fn main() {
             let ctrl = input::is_key_down(input::KeyCode::LeftControl)
                 || input::is_key_down(input::KeyCode::RightControl);
 
+            if input::is_key_pressed(input::KeyCode::Delete) && !selection.buildings.is_empty() {
+                issue(&mut net, &mut scene.game, Command::DeleteBuildings { team, buildings: selection.buildings.iter().copied().collect() });
+            }
             if let Some(kind) = placement {
                 if input::is_mouse_button_pressed(input::MouseButton::Right) {
                     placement = None;
@@ -273,9 +284,10 @@ async fn main() {
                 }
             } else if over_task_ui && producer_selected && input::is_mouse_button_pressed(input::MouseButton::Left) {
                 let buildings: Vec<_> = selection.buildings.iter().copied().collect();
-                if buildings.iter().any(|&id| scene.game.can_queue_building_task(team, id)) {
+                let task = if cannon_button.contains(mouse) { BuildingTask::MakeCannon } else { BuildingTask::MakeUnit };
+                if buildings.iter().any(|&id| scene.game.can_queue_task(team, id, task)) {
                     issue(&mut net, &mut scene.game, Command::QueueBuildingTasks {
-                        team, buildings, task: BuildingTask::MakeUnit, count: if ctrl { 10 } else { 1 },
+                        team, buildings, task, count: if ctrl { 10 } else { 1 },
                     });
                 }
             } else if !over_build_ui && !cancel && pan_last.is_none() {
@@ -306,15 +318,18 @@ async fn main() {
                 }
                 if input::is_mouse_button_pressed(input::MouseButton::Right) {
                     let units = selection.recipients(&mut scene.game, team);
-                    if !units.is_empty() { issue(
-                        &mut net,
-                        &mut scene.game,
-                        Command::Order {
-                            units,
-                            destination: to_sim(world),
-                            append: shift,
-                        },
-                    ); }
+                    let destination = to_sim(world);
+                    if !units.is_empty() {
+                        let command = if attack_mode {
+                            Command::AttackMove { units, destination, append: shift }
+                        } else if let Some(target) = scene.game.attack_target_at(team, destination, perczakium_rts_trials::presentation::to_sim_scalar(6.0 / camera.zoom)) {
+                            Command::AttackTarget { units, target, append: shift }
+                        } else { Command::Order { units, destination, append: shift } };
+                        issue(&mut net, &mut scene.game, command);
+                    } else if !selection.buildings.is_empty() {
+                        issue(&mut net, &mut scene.game, Command::Rally { team, buildings: selection.buildings.iter().copied().collect(), destination });
+                    }
+                    attack_mode = false;
                 }
                 if input::is_key_pressed(input::KeyCode::E) {
                     let units = selection.recipients(&mut scene.game, team);
@@ -359,8 +374,13 @@ async fn main() {
                 let buildings: Vec<_> = selection.buildings.iter().filter_map(|&id| scene.game.building(id)).collect();
                 for b in &buildings {
                     let p = camera.to_screen_position(to_screen(b.min));
-                    let size = Building::size().to_num::<f32>() * camera.zoom;
+                    let size = b.footprint().to_num::<f32>() * camera.zoom;
                     shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, colors::GREEN);
+                    if let Some(rally) = b.rally {
+                        let q = camera.to_screen_position(to_screen(rally));
+                        shapes::draw_line(p.x + size/2.0, p.y + size/2.0, q.x, q.y, 1.5, colors::GREEN);
+                        shapes::draw_circle(q.x, q.y, 4.0, colors::GREEN);
+                    }
                 }
                 if !buildings.is_empty() {
                     let r = task_button;
@@ -374,11 +394,17 @@ async fn main() {
                         let label = if affordable { "Make unit 10" } else { "Unavailable" };
                         format!("{label} | Queue: {queued} | Ctrl x10")
                     } else if buildings.iter().all(|b| matches!(b.kind, BuildingKind::Gatherer { .. })) {
-                        format!("{} Gatherers | +{} / 5s", buildings.len(), buildings.len() * 25)
+                        format!("{} Gatherers | +{} / 10s", buildings.len(), buildings.len() * 25)
                     } else {
-                        format!("{} buildings | Mixed selection", buildings.len())
+                        if buildings.iter().all(|b| matches!(b.kind, BuildingKind::Headquarters)) { "Headquarters | Defend it".to_owned() } else { format!("{} buildings | Mixed selection", buildings.len()) }
                     };
                     text::draw_text(&label, r.x + 7.0, r.y + 25.0, 15.0, colors::WHITE);
+                    if all_producers {
+                        let r = cannon_button;
+                        shapes::draw_rectangle(r.x, r.y, r.w, r.h, colors::DARKGRAY);
+                        let c = if buildings.iter().any(|b| scene.game.can_queue_task(b.team, b.id, BuildingTask::MakeCannon)) { colors::WHITE } else { colors::GRAY };
+                        text::draw_text("Make cannon 1000 | RMB rally", r.x + 7.0, r.y + 23.0, 15.0, c);
+                    }
                     text::draw_text(&format!("HP: {hp:.0}/{max_hp:.0}"), r.x, r.y - 5.0, 16.0, colors::WHITE);
                 }
                 if selection.units.len() == 1 && let Some(&id) = selection.units.first() {
@@ -387,6 +413,12 @@ async fn main() {
             }
         }
 
+        if attack_mode { text::draw_text("Attack move: right-click destination", 12.0, 90.0, 22.0, colors::YELLOW); }
+        if scene.game.match_finished() {
+            let label = scene.game.winner().and_then(|winner| scene.teams.iter().position(|&t| t == winner))
+                .map_or_else(|| "Draw".to_owned(), |winner| format!("Team {} wins", winner + 1));
+            text::draw_text(&label, display_size.x / 2.0 - 100.0, 60.0, 32.0, colors::WHITE);
+        }
         if net_error.is_none() {
             net_error = net.as_mut().and_then(|client| client.flush().err());
         }
@@ -421,6 +453,7 @@ fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Optio
         let label = match kind {
             Some(BuildingType::Gatherer) => "Gatherer 50 (G)",
             Some(BuildingType::Producer) => "Producer 100 (P)",
+            Some(BuildingType::Headquarters) => "Headquarters",
             None => "Esc",
         };
         text::draw_text(label, r.x + 5.0, r.y + 25.0, 15.0, colors::WHITE);
@@ -439,7 +472,8 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
     let Ok(hp) = game.entities.get::<&Health>(unit) else { return };
     let weapons = game.entities.get::<&Weapons>(unit).ok();
     shapes::draw_rectangle(rect.x, rect.y, rect.w, rect.h, colors::DARKGRAY);
-    let hp_text = format!("Unit | HP {:.0}/{:.0}", hp.current.to_num::<f32>(), hp.max.to_num::<f32>());
+    let unit_name = if weapons.as_ref().is_some_and(|w| w.splash) { "Cannon" } else { "Unit" };
+    let hp_text = format!("{unit_name} | HP {:.0}/{:.0}", hp.current.to_num::<f32>(), hp.max.to_num::<f32>());
     let fraction = (hp.current.to_num::<f32>() / hp.max.to_num::<f32>()).clamp(0.0, 1.0);
     let x = rect.x + 8.0;
     text::draw_text(&hp_text, x, rect.y + 20.0, 18.0, colors::WHITE);
@@ -447,7 +481,7 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
     shapes::draw_rectangle(x, rect.y + 26.0, (rect.w - 16.0) * fraction, 5.0, colors::GREEN);
     text::draw_text(&format!("Max speed: {:.0} / s", TEST_UNIT_SPEED.to_num::<f32>()), x, rect.y + 47.0, 16.0, colors::WHITE);
     if let Some(weapons) = weapons {
-        for (row, label, attack) in [(0, "Melee", weapons.melee), (1, "Ranged", weapons.ranged.map(|r| r.attack))] {
+        for (row, label, attack) in [(0, "Melee", weapons.melee), (1, if weapons.splash { "AoE @1 tile" } else { "Ranged" }, weapons.ranged.map(|r| r.attack))] {
             if let Some(a) = attack {
                 text::draw_text(&format!("{label}: {:.0} dmg | {:.0} rng | {:.1}s", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / 20.0), x, rect.y + 69.0 + row as f32 * 19.0, 16.0, colors::WHITE);
             }
