@@ -9,7 +9,7 @@ use std::{
 
 use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{Command, Health, Position},
+    game::{Building, BuildingKind, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -117,6 +117,28 @@ fn create_state(total_units: usize, map_preset: usize, portrait: bool) -> Server
     }
 }
 
+/// Gives ids to units built since the last call
+fn register_new_units(state: &mut ServerState) {
+    let mut new: Vec<_> = state
+        .world
+        .game
+        .entities
+        .query_mut::<(hecs::Entity, &Unit, &TeamMember)>()
+        .into_iter()
+        .filter(|(entity, ..)| !state.unit_ids.contains_key(entity))
+        .map(|(entity, _, member)| (entity, member.0))
+        .collect();
+    new.sort_unstable();
+    for (entity, team) in new {
+        let Some(team) = state.world.teams.iter().position(|&t| t == team) else {
+            continue;
+        };
+        state.unit_ids.insert(entity, state.unit_entities.len() as u32);
+        state.unit_entities.push(entity);
+        state.unit_teams.push(team);
+    }
+}
+
 fn snapshot_json(state: &mut ServerState) -> String {
     let tiles = &state.world.game.map.tiles;
     let dimensions = tiles.get_size();
@@ -183,7 +205,24 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let y = shot.position.y.to_num::<f32>();
         let _ = write!(json, "[{x:.3},{y:.3}]");
     }
-    json.push_str("]}");
+    json.push_str("],\"buildings\":[");
+    for (index, b) in state.world.game.buildings().iter().enumerate() {
+        if index != 0 {
+            json.push(',');
+        }
+        let team = state.world.teams.iter().position(|&t| t == b.team).unwrap_or(0);
+        let x = b.min.x.to_num::<f32>();
+        let y = b.min.y.to_num::<f32>();
+        let producer = u8::from(matches!(b.kind, BuildingKind::Producer { .. }));
+        let _ = write!(json, "[{team},{x},{y},{producer}]");
+    }
+    let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
+    let _ = write!(
+        json,
+        "],\"buildingSize\":{},\"resources\":[{}]}}",
+        Building::size().to_num::<f32>(),
+        resources.join(",")
+    );
     json
 }
 
@@ -463,6 +502,7 @@ fn main() -> std::io::Result<()> {
                     let tick_started = Instant::now();
                     state.world.game.update();
                     state.metrics.record_tick(tick_started.elapsed());
+                    register_new_units(&mut state);
                 }
                 Err(_) => return,
             }

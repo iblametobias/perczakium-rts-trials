@@ -13,7 +13,7 @@ use crate::{
     presentation::to_screen,
 };
 
-use super::{Collider, Game, Health, Position, PreviousPosition, TeamMember};
+use super::{Building, BuildingKind, Collider, Game, Health, Position, PreviousPosition, TeamMember};
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
 const SELECTION_COLOR: color::Color = color::GREEN;
@@ -39,6 +39,30 @@ impl Renderer {
                 let p = camera.to_screen_position(to_screen(game.map.tiles.index_to_position(i)));
                 let s = TILE_SIZE.to_num::<f32>() * camera.zoom;
                 shapes::draw_rectangle(p.x, p.y, s, s, color::GRAY);
+            }
+        }
+
+        for building in game.buildings() {
+            let p = camera.to_screen_position(to_screen(building.min));
+            let s = Building::size().to_num::<f32>() * camera.zoom;
+            let color = self
+                .colors
+                .get(&building.team)
+                .map_or(color::WHITE, |c| *c);
+            shapes::draw_rectangle(p.x, p.y, s, s, color);
+            // dark square for a gatherer, dark disc for a producer
+            let mid = p + Vec2::splat(s / 2.0);
+            match building.kind {
+                BuildingKind::Gatherer { .. } => shapes::draw_rectangle(
+                    mid.x - s / 5.0,
+                    mid.y - s / 5.0,
+                    s / 2.5,
+                    s / 2.5,
+                    color::BLACK,
+                ),
+                BuildingKind::Producer { .. } => {
+                    shapes::draw_circle(mid.x, mid.y, s / 4.0, color::BLACK)
+                }
             }
         }
 

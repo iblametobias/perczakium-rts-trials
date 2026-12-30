@@ -158,6 +158,17 @@
           ctx.fillRect(x, y, TILE, TILE);
         }
       }
+      const size = snapshot.buildingSize;
+      for (const [team, x, y, producer] of snapshot.buildings) {
+        ctx.fillStyle = COLORS[team];
+        ctx.fillRect(x, y, size, size);
+        // dark square for a gatherer, dark disc for a producer
+        ctx.fillStyle = '#0c1116';
+        ctx.beginPath();
+        if (producer) ctx.arc(x + size / 2, y + size / 2, size / 4, 0, Math.PI * 2);
+        else ctx.rect(x + size * 0.3, y + size * 0.3, size * 0.4, size * 0.4);
+        ctx.fill();
+      }
       const radius = Math.max(1.65, 0.9 / m.scale);
       const teamPaths = COLORS.map(() => new Path2D());
       const rings = new Path2D();
@@ -230,10 +241,11 @@
     document.getElementById('peak-stat').textContent = `${snapshot.stats.tickPeakMs.toFixed(2)} ms`;
     document.getElementById('units-stat').textContent = snapshot.units.length.toLocaleString();
     document.getElementById('map-stat').textContent = `${snapshot.worldWidth.toLocaleString()} × ${snapshot.worldHeight.toLocaleString()}`;
-    selectionCount.textContent = `Selected: ${selected.size.toLocaleString()}`;
+    updateSelectionCount();
   }
   function updateSelectionCount() {
-    selectionCount.textContent = `Selected: ${selected.size.toLocaleString()}`;
+    const resources = activeTeam >= 0 && snapshot ? ` · Resources: ${snapshot.resources[activeTeam].toLocaleString()}` : '';
+    selectionCount.textContent = `Selected: ${selected.size.toLocaleString()}${resources}`;
   }
   async function poll() {
     try {

@@ -27,6 +27,10 @@ cargo run --release --bin server -- 2      # headless relay instead of --host, b
 
 Everyone needs the same build. Each player controls one team; walls are shared and `F1` is disabled. There is no encryption or authentication (LAN or VPN only), and no rejoining.
 
+## Buildings
+
+Each team in the demo starts with two buildings. The gatherer (square mark) adds 25 resources every 5 s. The producer (round mark) spends 10 and builds a unit in 2 s, up to twice the starting team size. Built units appear idle next to the producer. Buildings are solid like walls, cannot be erased and take no damage.
+
 ## Formations
 
 A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.

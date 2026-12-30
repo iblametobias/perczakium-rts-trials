@@ -1,4 +1,5 @@
 use crate::{s, sim_math::*};
+mod building;
 mod combat;
 mod command;
 mod determinism;
@@ -25,6 +26,7 @@ use flow::FlowBatch;
 use orders::Order;
 use physics::GRID_CELL_SIZE;
 
+pub use building::{Building, BuildingKind};
 pub use combat::{Attack, Health, Projectile, Ranged, Weapons};
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};
@@ -57,6 +59,8 @@ pub struct Game {
     pairs: Vec<(u32, u32)>,
     target_grid: SpacialIndex<combat::Target>,
     projectiles: Vec<Projectile>,
+    buildings: Vec<Building>,
+    resources: BTreeMap<hecs::Entity, u32>,
     profilers: HashMap<&'static str, Profiler>,
 }
 
@@ -94,6 +98,8 @@ impl Game {
             spacial_grid: SpacialIndex::new(map_border, GRID_CELL_SIZE),
             target_grid: SpacialIndex::new(map_border, combat::TARGET_CELL_SIZE),
             projectiles: Vec::new(),
+            buildings: Vec::new(),
+            resources: BTreeMap::new(),
             profilers: p,
         }
     }
@@ -128,6 +134,7 @@ impl Game {
         self.clamp_to_map();
 
         self.measure("combat", Self::combat);
+        self.update_buildings();
     }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {
@@ -147,7 +154,9 @@ impl Game {
     }
 
     pub fn set_tile(&mut self, position: SimVec2, tile: Tile) {
-        self.map_dirty |= self.map.set(position, tile);
+        if !self.is_built_on(position) {
+            self.map_dirty |= self.map.set(position, tile);
+        }
     }
 
     fn measure(&mut self, name: &str, f: impl FnOnce(&mut Self)) {

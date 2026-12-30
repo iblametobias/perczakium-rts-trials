@@ -172,6 +172,18 @@ impl Game {
             projectile.hash_state(&mut hash);
         }
 
+        // skipped without buildings, so their replays keep their hashes
+        if !self.buildings.is_empty() {
+            (self.buildings.len() as u64).hash(&mut hash);
+            for building in &self.buildings {
+                building.hash_state(&mut hash);
+            }
+            for (team, amount) in &self.resources {
+                team.to_bits().get().hash(&mut hash);
+                amount.hash(&mut hash);
+            }
+        }
+
         self.next_order.hash(&mut hash);
         (self.orders.len() as u64).hash(&mut hash);
         for (&id, order) in &self.orders {

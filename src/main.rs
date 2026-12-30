@@ -235,7 +235,10 @@ async fn main() {
                 n => format!("{n} units"),
             };
             text::draw_text(
-                format!("Selected: {count}"),
+                format!(
+                    "Selected: {count}   Resources: {}",
+                    scene.game.resources(scene.teams[selected])
+                ),
                 22.0,
                 display_size.y - 22.0,
                 20.0,
