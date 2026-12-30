@@ -25,6 +25,14 @@ cargo run --release -- --join 192.168.1.10 # UDP 5000 by default
 cargo run --release --bin server -- 2      # headless relay instead of --host, both players --join
 ```
 
+Clients initially buffer three relay frames (100 ms between the first and third at
+20 TPS), leaving two queued after the first step. The presentation clock adjusts
+its pace by at most 10% to absorb jitter and catch up gradually. It never drops
+simulation ticks or changes the fixed timestep. The network overlay reports queued
+frames, playback state, network underruns and waits on flow-field jobs. A prolonged
+network interruption still pauses playback, and slow simulation ticks still affect
+rendering because simulation and rendering share a thread.
+
 Everyone needs the same build. Each player controls one team; walls are shared and `F1` is disabled. There is no encryption or authentication (LAN or VPN only), and no rejoining.
 
 ## Buildings

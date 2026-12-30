@@ -262,7 +262,7 @@ async fn main() {
             Some(format!("DESYNC at tick {tick}"))
         });
         if let Some(warning) = warning {
-            text::draw_text(&warning, 12.0, 48.0, 24.0, colors::RED);
+            text::draw_text(&warning, 12.0, 66.0, 24.0, colors::RED);
         }
 
         macroquad::window::next_frame().await

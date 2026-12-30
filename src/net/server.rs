@@ -131,7 +131,11 @@ impl Relay {
             } else if Instant::now() >= next_tick && !self.waiting_for_slowest() {
                 self.send_frame();
                 // after a stall, resume at the normal rate instead of bursting
-                next_tick = (next_tick + TICK_TIME).max(Instant::now() - TICK_TIME);
+                let now = Instant::now();
+                next_tick += TICK_TIME;
+                if next_tick <= now {
+                    next_tick = now + TICK_TIME;
+                }
             }
 
             self.transport.send_packets(&mut self.renet);
