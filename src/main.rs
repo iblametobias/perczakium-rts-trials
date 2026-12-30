@@ -3,12 +3,12 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use macroquad::{color::colors, input, math::{Rect, Vec2}, shapes, text};
 use perczakium_rts_trials::{
     camera::Camera,
-    example::{Config, TEAM_COUNT, TestWorld},
-    game::{BuildingKind, BuildingTask, BuildingType, Command, Game, Renderer},
+    example::{Config, TEAM_COUNT, TEST_UNIT_SPEED, TestWorld},
+    game::{Building, BuildingKind, BuildingTask, BuildingType, Command, Game, Health, Renderer, Weapons},
     map::Tile,
     net::{Client, DEFAULT_PORT, Server},
     presentation::{to_screen, to_sim},
-    selection::{SelectMode, Selection},
+    selection::{SelectMode, Selection, SelectionHit},
     update_manager::UpdateManager,
 };
 
@@ -93,6 +93,8 @@ async fn main() {
     let map_border = to_screen(scene.border);
     let mut renderer = Renderer::default();
     let mut camera = Camera::new(map_border / 2.0);
+    let initial_view = Vec2::from(macroquad::miniquad::window::screen_size());
+    camera.zoom = (initial_view.x / map_border.x).min(initial_view.y / map_border.y).clamp(0.05, 1.0);
 
     let team_colors = [colors::RED, colors::BLUE, colors::PURPLE, colors::WHITE];
     for (team, color) in scene.teams.into_iter().zip(team_colors) {
@@ -104,7 +106,8 @@ async fn main() {
     let mut currently_selected = player;
     let mut selection = Selection::default();
     let mut placement = None;
-    let mut last_click: Option<(f64, hecs::Entity, Vec2)> = None;
+    let mut last_click: Option<(f64, SelectionHit, Vec2)> = None;
+    let mut pan_last: Option<Vec2> = None;
 
     let unit_count = scene
         .game
@@ -167,11 +170,13 @@ async fn main() {
         let mouse = Vec2::from(input::mouse_position());
         let buttons = build_buttons(display_size);
         let task_button = Rect::new((display_size.x - 300.0).max(0.0), (display_size.y - 100.0).max(0.0), 292.0, 40.0);
-        let selected_building = selection.building.and_then(|id| scene.game.building(id));
-        let producer_selected = selected_building.is_some_and(|b| matches!(b.kind, BuildingKind::Producer { .. }));
-        let building_panel = selected_building.is_some() && placement.is_none();
+        let producer_selected = !selection.buildings.is_empty() && selection.buildings.iter().all(|&id|
+            scene.game.building(id).is_some_and(|b| matches!(b.kind, BuildingKind::Producer { .. })));
+        let building_panel = !selection.buildings.is_empty() && placement.is_none();
         let over_task_ui = building_panel && task_button.contains(mouse);
-        let over_build_ui = currently_selected.is_some() && (over_task_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
+        let unit_panel = unit_info_rect(display_size);
+        let over_unit_ui = placement.is_none() && selection.units.len() == 1 && unit_panel.contains(mouse);
+        let over_build_ui = currently_selected.is_some() && (over_task_ui || over_unit_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
         if currently_selected.is_some() && !cancel {
             for (key, kind) in [(input::KeyCode::G, BuildingType::Gatherer), (input::KeyCode::P, BuildingType::Producer)] {
                 if input::is_key_pressed(key) {
@@ -191,11 +196,36 @@ async fn main() {
             }
         }
 
-        // Use the same camera for input and the preview.
-        if !over_build_ui {
-            camera.position = map_border / display_size * mouse;
-            camera.zoom *= 1.2f32.powf(input::mouse_wheel().1);
+        // A persistent RTS camera, with screen-space pan speed and cursor-anchored zoom.
+        let mut direction = Vec2::ZERO;
+        if input::is_key_down(input::KeyCode::Left) { direction.x -= 1.0; }
+        if input::is_key_down(input::KeyCode::Right) { direction.x += 1.0; }
+        if input::is_key_down(input::KeyCode::Up) { direction.y -= 1.0; }
+        if input::is_key_down(input::KeyCode::Down) { direction.y += 1.0; }
+        if input::is_mouse_button_pressed(input::MouseButton::Middle) && !over_build_ui {
+            pan_last = Some(mouse);
         }
+        if !input::is_mouse_button_down(input::MouseButton::Middle) { pan_last = None; }
+        if let Some(last) = pan_last {
+            camera.position -= (mouse - last) / camera.zoom;
+            pan_last = Some(mouse);
+        } else {
+            if !over_build_ui && mouse.x >= 0.0 && mouse.y >= 0.0
+                && mouse.x < display_size.x && mouse.y < display_size.y
+            {
+                const EDGE: f32 = 18.0;
+                if mouse.x < EDGE { direction.x -= 1.0; }
+                if mouse.x > display_size.x - EDGE { direction.x += 1.0; }
+                if mouse.y < EDGE { direction.y -= 1.0; }
+                if mouse.y > display_size.y - EDGE { direction.y += 1.0; }
+            }
+            camera.position += direction.normalize_or_zero() * 650.0
+                * macroquad::time::get_frame_time().min(0.05) / camera.zoom;
+        }
+        if !over_build_ui {
+            camera.zoom_at(mouse, 1.2f32.powf(input::mouse_wheel().1), map_border, display_size);
+        }
+        camera.constrain(map_border, display_size);
 
         // hold B to build walls, V to erase them
         for (key, tile) in [
@@ -242,18 +272,21 @@ async fn main() {
                     }
                 }
             } else if over_task_ui && producer_selected && input::is_mouse_button_pressed(input::MouseButton::Left) {
-                if let Some(building) = selection.building && scene.game.can_queue_building_task(team, building) {
-                    issue(&mut net, &mut scene.game, Command::QueueBuildingTask { team, building, task: BuildingTask::MakeUnit });
+                let buildings: Vec<_> = selection.buildings.iter().copied().collect();
+                if buildings.iter().any(|&id| scene.game.can_queue_building_task(team, id)) {
+                    issue(&mut net, &mut scene.game, Command::QueueBuildingTasks {
+                        team, buildings, task: BuildingTask::MakeUnit, count: if ctrl { 10 } else { 1 },
+                    });
                 }
-            } else if !over_build_ui && !cancel {
+            } else if !over_build_ui && !cancel && pan_last.is_none() {
                 if input::is_mouse_button_pressed(input::MouseButton::Left) {
                     selection.press(mouse, world);
                 }
                 if input::is_mouse_button_released(input::MouseButton::Left) {
-                    let mode = if shift {
-                        SelectMode::Add
-                    } else if ctrl {
+                    let mode = if ctrl {
                         SelectMode::Remove
+                    } else if shift {
+                        SelectMode::Add
                     } else {
                         SelectMode::Replace
                     };
@@ -263,7 +296,7 @@ async fn main() {
                     if let Some(unit) = hit {
                         let double = last_click.is_some_and(|(t, id, p)| id == unit && now - t <= 0.35 && mouse.distance(p) <= 16.0);
                         if double {
-                            selection.select_visible(&mut scene.game, team,
+                            selection.select_visible_like(&mut scene.game, team, unit,
                                 camera.to_world_position(Vec2::ZERO), camera.to_world_position(display_size), mode);
                             last_click = None;
                         } else {
@@ -294,10 +327,7 @@ async fn main() {
 
         if let Some(selected) = currently_selected {
             let color = team_colors[selected];
-            let count = match selection.units.len() {
-                0 => selection.building.and_then(|id| scene.game.building(id)).map_or_else(|| "none".into(), |b| b.building_type().name().into()),
-                n => format!("{n} units"),
-            };
+            let count = format!("{} units / {} buildings", selection.units.len(), selection.buildings.len());
             text::draw_text(
                 format!(
                     "Selected: {count}   Resources: {}",
@@ -325,21 +355,35 @@ async fn main() {
                 }
             }
             draw_build_buttons(&buttons, placement);
-            if placement.is_none() && let Some(b) = selection.building.and_then(|id| scene.game.building(id)) {
-                let p = camera.to_screen_position(to_screen(b.min));
-                let size = perczakium_rts_trials::game::Building::size().to_num::<f32>() * camera.zoom;
-                shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, colors::GREEN);
-                let r = task_button;
-                shapes::draw_rectangle(r.x, r.y, r.w, r.h, colors::DARKGRAY);
-                let label = match b.kind {
-                    BuildingKind::Producer { cost, .. } => {
-                        let label = if scene.game.can_queue_building_task(b.team, b.id) { "Make unit" } else { "Unavailable" };
-                        format!("{label} ({cost})   Queue: {}  {:.1}s", b.tasks.len(), b.timer as f32 / 20.0)
-                    },
-                    BuildingKind::Gatherer { amount, .. } => format!("Gatherer +{amount}   {:.1}s", b.timer as f32 / 20.0),
-                };
-                text::draw_text(&label, r.x + 7.0, r.y + 25.0, 18.0, colors::WHITE);
-                text::draw_text(&format!("HP: {:.0}/{:.0}", b.health.current.to_num::<f32>(), b.health.max.to_num::<f32>()), r.x, r.y - 5.0, 16.0, colors::WHITE);
+            if placement.is_none() {
+                let buildings: Vec<_> = selection.buildings.iter().filter_map(|&id| scene.game.building(id)).collect();
+                for b in &buildings {
+                    let p = camera.to_screen_position(to_screen(b.min));
+                    let size = Building::size().to_num::<f32>() * camera.zoom;
+                    shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, colors::GREEN);
+                }
+                if !buildings.is_empty() {
+                    let r = task_button;
+                    shapes::draw_rectangle(r.x, r.y, r.w, r.h, colors::DARKGRAY);
+                    let hp: f32 = buildings.iter().map(|b| b.health.current.to_num::<f32>()).sum();
+                    let max_hp: f32 = buildings.iter().map(|b| b.health.max.to_num::<f32>()).sum();
+                    let queued: usize = buildings.iter().map(|b| b.tasks.len()).sum();
+                    let all_producers = buildings.iter().all(|b| matches!(b.kind, BuildingKind::Producer { .. }));
+                    let label = if all_producers {
+                        let affordable = buildings.iter().any(|b| scene.game.can_queue_building_task(b.team, b.id));
+                        let label = if affordable { "Make unit 10" } else { "Unavailable" };
+                        format!("{label} | Queue: {queued} | Ctrl x10")
+                    } else if buildings.iter().all(|b| matches!(b.kind, BuildingKind::Gatherer { .. })) {
+                        format!("{} Gatherers | +{} / 5s", buildings.len(), buildings.len() * 25)
+                    } else {
+                        format!("{} buildings | Mixed selection", buildings.len())
+                    };
+                    text::draw_text(&label, r.x + 7.0, r.y + 25.0, 15.0, colors::WHITE);
+                    text::draw_text(&format!("HP: {hp:.0}/{max_hp:.0}"), r.x, r.y - 5.0, 16.0, colors::WHITE);
+                }
+                if selection.units.len() == 1 && let Some(&id) = selection.units.first() {
+                    draw_unit_info(&scene.game, id, unit_panel);
+                }
             }
         }
 
@@ -384,5 +428,29 @@ fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Optio
     if let Some(kind) = placement {
         let r = buttons[0].0;
         text::draw_text(&format!("Place {}: LMB / RMB cancels", kind.name()), r.x, r.y - 8.0, 15.0, colors::WHITE);
+    }
+}
+
+fn unit_info_rect(display: Vec2) -> Rect {
+    Rect::new(12.0, (display.y - 144.0).max(0.0), 282.0, 108.0)
+}
+
+fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
+    let Ok(hp) = game.entities.get::<&Health>(unit) else { return };
+    let weapons = game.entities.get::<&Weapons>(unit).ok();
+    shapes::draw_rectangle(rect.x, rect.y, rect.w, rect.h, colors::DARKGRAY);
+    let hp_text = format!("Unit | HP {:.0}/{:.0}", hp.current.to_num::<f32>(), hp.max.to_num::<f32>());
+    let fraction = (hp.current.to_num::<f32>() / hp.max.to_num::<f32>()).clamp(0.0, 1.0);
+    let x = rect.x + 8.0;
+    text::draw_text(&hp_text, x, rect.y + 20.0, 18.0, colors::WHITE);
+    shapes::draw_rectangle(x, rect.y + 26.0, rect.w - 16.0, 5.0, colors::GRAY);
+    shapes::draw_rectangle(x, rect.y + 26.0, (rect.w - 16.0) * fraction, 5.0, colors::GREEN);
+    text::draw_text(&format!("Max speed: {:.0} / s", TEST_UNIT_SPEED.to_num::<f32>()), x, rect.y + 47.0, 16.0, colors::WHITE);
+    if let Some(weapons) = weapons {
+        for (row, label, attack) in [(0, "Melee", weapons.melee), (1, "Ranged", weapons.ranged.map(|r| r.attack))] {
+            if let Some(a) = attack {
+                text::draw_text(&format!("{label}: {:.0} dmg | {:.0} rng | {:.1}s", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / 20.0), x, rect.y + 69.0 + row as f32 * 19.0, 16.0, colors::WHITE);
+            }
+        }
     }
 }

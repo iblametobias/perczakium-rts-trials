@@ -32,7 +32,7 @@ fn two_peers_stay_identical() {
         for ((client, world), hashes) in clients.iter_mut().zip(&mut worlds).zip(&mut hashes) {
             client.poll().unwrap();
             if world.is_none() {
-                *world = client.start().map(|start| TestWorld::new(start.config));
+                *world = client.start().map(|start| TestWorld::with_starting_units(start.config));
             }
             if let Some(world) = world {
                 let player = client.start().unwrap().player;
@@ -48,8 +48,8 @@ fn two_peers_stay_identical() {
                         // Queue the player's own producer, then try another team's producer.
                         for owner in [player, (player + 1) % world.teams.len()] {
                             let building = world.game.buildings().iter().find(|b| b.team == world.teams[owner] && matches!(b.kind, BuildingKind::Producer { .. })).unwrap().id;
-                            client.send_command(&Command::QueueBuildingTask {
-                                team: world.teams[player], building, task: BuildingTask::MakeUnit,
+                            client.send_command(&Command::QueueBuildingTasks {
+                                team: world.teams[player], buildings: vec![building, building], task: BuildingTask::MakeUnit, count: 3,
                             });
                         }
                         // Each peer places a building, plus a spoofed placement for another team.

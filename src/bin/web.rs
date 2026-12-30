@@ -8,7 +8,7 @@ use std::{
 };
 
 use perczakium_rts_trials::{
-    example::{Config, TEAM_COUNT, TestWorld},
+    example::{Config, TEAM_COUNT, TEST_UNIT_HEALTH, TEST_UNIT_SPEED, TEST_UNIT_WEAPONS, TestWorld},
     game::{Building, BuildingKind, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
@@ -192,7 +192,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         }
         let _ = write!(json, "[{id},{team},{x:.3},{y:.3}");
         if let Some(health) = health {
-            let _ = write!(json, ",{health:.2}");
+            let _ = write!(json, ",{health:.4}");
         }
         json.push(']');
     }
@@ -219,11 +219,19 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let _ = write!(json, "[{team},{x},{y},{producer},{},{hp},{max_hp},{},{}]", b.id, b.tasks.len(), b.timer);
     }
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
+    let melee = TEST_UNIT_WEAPONS.melee.expect("test unit melee");
+    let ranged = TEST_UNIT_WEAPONS.ranged.expect("test unit ranged").attack;
+    let unit_stats = format!(
+        "{{\"maxHp\":{},\"speed\":{},\"melee\":[{},{},{}],\"ranged\":[{},{},{}]}}",
+        TEST_UNIT_HEALTH.max.to_num::<f32>(), TEST_UNIT_SPEED.to_num::<f32>(),
+        melee.damage.to_num::<f32>(), melee.range.to_num::<f32>(), melee.reload as f32 / TICKS_PER_SECOND as f32,
+        ranged.damage.to_num::<f32>(), ranged.range.to_num::<f32>(), ranged.reload as f32 / TICKS_PER_SECOND as f32
+    );
     let _ = write!(
         json,
-        "],\"buildingSize\":{},\"resources\":[{}]}}",
+        "],\"buildingSize\":{},\"resources\":[{}],\"unitStats\":{},\"teamCap\":{}}}",
         Building::size().to_num::<f32>(),
-        resources.join(",")
+        resources.join(","), unit_stats, state.world.game.building_unit_cap
     );
     json
 }
@@ -266,14 +274,14 @@ fn bool_field(body: &str, key: &str) -> Result<bool, String> {
     }
 }
 
-fn ids_field(body: &str) -> Result<Vec<usize>, String> {
-    let value = field_value(body, "units").ok_or_else(|| "missing field 'units'".to_owned())?;
+fn ids_field(body: &str, key: &str) -> Result<Vec<usize>, String> {
+    let value = field_value(body, key).ok_or_else(|| format!("missing field '{key}'"))?;
     let array = value
         .strip_prefix('[')
-        .ok_or_else(|| "'units' must be an array".to_owned())?;
+        .ok_or_else(|| format!("'{key}' must be an array"))?;
     let end = array
         .find(']')
-        .ok_or_else(|| "unterminated 'units' array".to_owned())?;
+        .ok_or_else(|| format!("unterminated '{key}' array"))?;
     let values = array[..end].trim();
     if values.is_empty() {
         return Ok(Vec::new());
@@ -284,7 +292,7 @@ fn ids_field(body: &str) -> Result<Vec<usize>, String> {
             value
                 .trim()
                 .parse::<usize>()
-                .map_err(|_| "invalid unit id".to_owned())
+                .map_err(|_| format!("invalid id in '{key}'"))
         })
         .collect()
 }
@@ -336,7 +344,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             }
             let destination = world_position(body, state.world_width, state.world_height)?;
             let append = bool_field(body, "append")?;
-            let ids = ids_field(body)?;
+            let ids = ids_field(body, "units")?;
             let units = selected_entities(&state, team, &ids);
             state
                 .world
@@ -385,11 +393,15 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let team = integer_field(body, "team")?;
             if team >= TEAM_COUNT { return Err("select a team first".to_owned()); }
             let team = state.world.teams[team];
-            let building = u32::try_from(integer_field(body, "building")?).map_err(|_| "invalid building id".to_owned())?;
-            if !state.world.game.can_queue_building_task(team, building) {
+            let buildings = ids_field(body, "buildings")?.into_iter()
+                .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let count = integer_field(body, "count")?;
+            if !(1..=10).contains(&count) { return Err("count must be 1 through 10".to_owned()); }
+            if !buildings.iter().any(|&id| state.world.game.can_queue_building_task(team, id)) {
                 return Err("building unavailable, population cap reached, or not enough resources".to_owned());
             }
-            state.world.game.queue_next_command(Command::QueueBuildingTask { team, building, task: BuildingTask::MakeUnit })
+            state.world.game.queue_next_command(Command::QueueBuildingTasks { team, buildings, task: BuildingTask::MakeUnit, count: count as u8 })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
@@ -412,7 +424,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             if team >= TEAM_COUNT {
                 return Err("team must be between 0 and 3".to_owned());
             }
-            let ids = ids_field(body)?;
+            let ids = ids_field(body, "units")?;
             let units = selected_entities(&state, team, &ids);
             state
                 .world

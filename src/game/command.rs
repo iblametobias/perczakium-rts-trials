@@ -29,6 +29,7 @@ pub enum Command {
         kind: BuildingType,
     },
     QueueBuildingTask { team: hecs::Entity, building: BuildingId, task: BuildingTask },
+    QueueBuildingTasks { team: hecs::Entity, buildings: Vec<BuildingId>, task: BuildingTask, count: u8 },
     SetTile {
         position: SimVec2,
         tile: Tile,
@@ -37,6 +38,12 @@ pub enum Command {
 
 impl Command {
     fn canonicalize(&mut self) {
+        if let Self::QueueBuildingTasks { buildings, count, .. } = self {
+            buildings.sort_unstable();
+            buildings.dedup();
+            *count = (*count).min(10);
+            return;
+        }
         let units = match self {
             Self::Order { units, .. } | Self::ClearOrders { units } => units,
             _ => return,
@@ -106,6 +113,9 @@ impl Game {
                 Command::SetTeamTask { team, destination } => self.set_task(destination, team),
                 Command::ClearTeamTask { team } => self.unset_task(team),
                 Command::SetTile { position, tile } => self.set_tile(position, tile),
+                Command::QueueBuildingTasks { team, buildings, task, count } => {
+                    self.queue_building_tasks(team, &buildings, task, count);
+                }
                 Command::QueueBuildingTask { team, building, task } => {
                     self.queue_building_task(team, building, task);
                 }

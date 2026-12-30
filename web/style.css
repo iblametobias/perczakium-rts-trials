@@ -121,3 +121,9 @@ body.touch #build-panel kbd { display: none; }
 #make-unit { text-align: left; background: #24465b; border-color: #477c9b; }
 #task-status { color: #fca5a5; }
 #task-status:empty { display: none; }
+#task-buttons { display: flex; gap: 5px; }
+#make-ten[hidden] { display: none; }
+#unit-info { display: grid; gap: 5px; padding: 7px; border-top: 1px solid #34414d; font-size: 12px; }
+#unit-info[hidden] { display: none; }
+.unit-hp-track { height: 5px; background: #3f3f46; border-radius: 2px; overflow: hidden; }
+#unit-hp-bar { height: 100%; background: #4ade80; }

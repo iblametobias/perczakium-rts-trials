@@ -13,12 +13,12 @@ use crate::{
 // Original acceleration law: -ln(1 - 0.95) / 0.5 = 2 ln(20).
 // Precomputed decimal constant, quantized directly to Q48.16.
 const TEST_UNIT_MASS: Mass = Mass(s!(1));
-pub(crate) const TEST_UNIT_SPEED: SimScalar = s!(20);
+pub const TEST_UNIT_SPEED: SimScalar = s!(20);
 const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
 pub(crate) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
 
-const TEST_UNIT_HEALTH: Health = Health::full(s!(100));
-const TEST_UNIT_WEAPONS: Weapons = Weapons::new(
+pub const TEST_UNIT_HEALTH: Health = Health::full(s!(100));
+pub const TEST_UNIT_WEAPONS: Weapons = Weapons::new(
     Some(Attack {
         damage: s!(8),
         reload: 10,
@@ -85,6 +85,7 @@ const TASK_ROTATIONS: [[usize; TEAM_COUNT]; TEAM_COUNT] =
 pub struct Config {
     pub width: i32,
     pub height: i32,
+    /// Half the per-team population cap; also the army size in the stress fixture.
     pub units_per_team: i32,
 }
 
@@ -111,8 +112,17 @@ pub struct TestWorld {
 }
 
 impl TestWorld {
-    /// Builds the map, spawns the teams and queues their first task
+    /// Normal match: bases and resources, no pre-spawned armies or opening orders.
     pub fn new(config: Config) -> Self {
+        Self::create(config, false)
+    }
+
+    /// Seeded fixture for simulation and networking stress tests.
+    pub fn with_starting_units(config: Config) -> Self {
+        Self::create(config, true)
+    }
+
+    fn create(config: Config, start_with_units: bool) -> Self {
         // Rounds to the nearest unit
         let scale =
             |value: i32, size: i32, base: i32| ((value * size + base / 2) / base).clamp(0, size);
@@ -142,11 +152,11 @@ impl TestWorld {
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
         for team in teams { game.set_starting_resources(team, 150); }
-        let count = config.units_per_team;
-        game.building_unit_cap = 2 * count.max(0) as u32;
+        let count = if start_with_units { config.units_per_team.max(0) } else { 0 };
+        game.building_unit_cap = 2 * config.units_per_team.max(1) as u32;
         let width = count.isqrt().max(1);
         let height = count / width;
-        let block_center = SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2);
+        let block_center = if count == 0 { SimVec2::ZERO } else { SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2) };
         let units = std::array::from_fn(|team| {
             (0..count)
                 .map(|i| {
@@ -191,7 +201,7 @@ impl TestWorld {
             front,
             task: 0,
         };
-        world.send_teams();
+        if start_with_units { world.send_teams(); }
         world
     }
 
@@ -212,5 +222,22 @@ impl TestWorld {
                 .queue_next_command(Command::SetTeamTask { team, destination })
                 .expect("queue team task");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_matches_start_with_no_units_or_opening_orders() {
+        let mut world = TestWorld::new(Config::default());
+        assert!(world.units.iter().all(Vec::is_empty));
+        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), 0);
+        assert_eq!(world.game.buildings().len(), TEAM_COUNT * 2);
+        assert_eq!(world.game.building_unit_cap, 800);
+        for team in world.teams { assert_eq!(world.game.resources(team), 150); }
+        for _ in 0..50 { world.game.update(); }
+        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), 0);
     }
 }

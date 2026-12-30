@@ -12,7 +12,7 @@
   <div class="sim-stat"><span>SIMULATION RATE</span><strong id="rate-stat">-- TPS</strong></div>
   <div class="sim-stat"><span>AVG UPDATE</span><strong id="avg-stat">-- ms</strong></div>
   <div class="sim-stat"><span>PEAK UPDATE (1S)</span><strong id="peak-stat">-- ms</strong></div>
-  <div class="sim-stat"><span>ACTIVE UNITS</span><strong id="units-stat">1,600</strong></div>
+  <div class="sim-stat"><span>ACTIVE UNITS</span><strong id="units-stat">0</strong></div>
   <div class="sim-stat"><span>MAP DIMENSIONS</span><strong id="map-stat">1920 × 1080</strong></div>
 </header>
 <main>
@@ -31,8 +31,19 @@
       <strong id="building-name"></strong>
       <div id="building-health"></div>
       <div id="building-queue"></div>
-      <button id="make-unit" type="button" hidden>Make unit · 10</button>
+      <div id="task-buttons">
+        <button id="make-unit" type="button" hidden title="Ctrl-click to queue up to 10">Make unit · 10</button>
+        <button id="make-ten" type="button" hidden>×10</button>
+      </div>
       <div id="task-status" role="status"></div>
+    </div>
+    <div id="unit-info" hidden>
+      <strong>Unit</strong>
+      <div id="unit-health"></div>
+      <div class="unit-hp-track"><div id="unit-hp-bar"></div></div>
+      <div id="unit-speed"></div>
+      <div id="unit-melee"></div>
+      <div id="unit-ranged"></div>
     </div>
   </section>
   <div id="float">
@@ -46,8 +57,8 @@
   </div>
   <div id="help">
     <button id="close-help" type="button" aria-label="Close controls hint" title="Close">×</button>
-    <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit, double-tap to select visible units, or drag a box. <b>Move</b>: tap to order the selection. <b>Wall</b> and <b>Erase</b>: tap or drag to edit.</span>
-    <span class="mouse-help"><kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>F1</kbd> cycles team targets. Double-click a unit to select all visible friendly units. Left-drag selects, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click orders the selection. Hold <kbd>Shift</kbd> for queued orders. Hold <kbd>B</kbd> and drag to build walls, <kbd>V</kbd> to erase. Middle-drag pans, wheel zooms.</span>
+    <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit or building, double-tap for the visible type, or drag to select units. <b>Move</b>: tap to order the selection. <b>Wall</b> and <b>Erase</b>: tap or drag to edit.</span>
+    <span class="mouse-help"><kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>F1</kbd> cycles team targets. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click orders the selection. Hold <kbd>Shift</kbd> for queued orders. Hold <kbd>B</kbd> and drag to build walls, <kbd>V</kbd> to erase. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click Make unit queues up to 10.</span>
     <span id="connection"></span>
   </div>
 </main>
@@ -72,13 +83,13 @@
   </section>
   <div class="dock-divider"></div>
   <section class="control-group scenario-control" aria-label="Simulation setup">
-    <label class="group-label" for="unit-count">UNITS</label>
-    <select id="unit-count" aria-label="Unit count">
-      <option value="400">400</option><option value="800">800</option>
-      <option value="1200">1,200</option><option value="1600" selected>1,600</option>
-      <option value="2400">2,400</option><option value="3200">3,200</option>
-      <option value="4800">4,800</option><option value="6400">6,400</option>
-      <option value="8000">8,000</option><option value="10000">10,000</option>
+    <label class="group-label" for="unit-count">TEAM CAP</label>
+    <select id="unit-count" aria-label="Population cap per team">
+      <option value="400">200</option><option value="800">400</option>
+      <option value="1200">600</option><option value="1600" selected>800</option>
+      <option value="2400">1,200</option><option value="3200">1,600</option>
+      <option value="4800">2,400</option><option value="6400">3,200</option>
+      <option value="8000">4,000</option><option value="10000">5,000</option>
     </select>
   </section>
   <section class="control-group scenario-control" aria-label="Map orientation">
@@ -123,7 +134,7 @@
   let snapshot = null;
   let activeTeam = 0;
   let selected = new Set();
-  let selectedBuilding = null;
+  let selectedBuildings = new Set();
   let lastClick = null;
   let taskBusy = false;
   const BUILD_COSTS = [50, 100];
@@ -135,6 +146,9 @@
   let panX = 0, panY = 0;
   let dragStart = null;
   let panStart = null;
+  let edgePoint = null;
+  const cameraKeys = new Set();
+  let lastFrameTime = performance.now();
   let editMode = null;
   let lastEditedTile = '';
   let tool = 'select';
@@ -169,7 +183,31 @@
       canvas.height = height;
     }
   }
-  function render() {
+  function constrainCamera() {
+    const m = metrics(), width = snapshot?.worldWidth ?? 1920, height = snapshot?.worldHeight ?? 1080;
+    const maxX = Math.max(0, (width * m.scale - canvas.clientWidth) / 2);
+    const maxY = Math.max(0, (height * m.scale - canvas.clientHeight) / 2);
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+  }
+  function updateCamera(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+    let x = Number(cameraKeys.has('ArrowRight')) - Number(cameraKeys.has('ArrowLeft'));
+    let y = Number(cameraKeys.has('ArrowDown')) - Number(cameraKeys.has('ArrowUp'));
+    if (!panStart && !touches.size && edgePoint) {
+      const {x: px, y: py} = edgePoint, w = canvas.clientWidth, h = canvas.clientHeight;
+      if (px >= 0 && py >= 0 && px < w && py < h) {
+        x += Number(px > w - 18) - Number(px < 18);
+        y += Number(py > h - 18) - Number(py < 18);
+      }
+    }
+    const length = Math.hypot(x, y);
+    if (!panStart && length) { panX -= x / length * 650 * dt; panY -= y / length * 650 * dt; }
+    constrainCamera();
+  }
+  function render(now = performance.now()) {
+    updateCamera(now);
     resize();
     const dpr = pixelRatio();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -193,7 +231,7 @@
       for (const [team, x, y, producer, id, hp, maxHp] of snapshot.buildings) {
         ctx.fillStyle = COLORS[team];
         ctx.fillRect(x, y, size, size);
-        if (id === selectedBuilding) {
+        if (selectedBuildings.has(id)) {
           ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 / m.scale; ctx.strokeRect(x, y, size, size);
         }
         if (hp < maxHp) {
@@ -268,10 +306,13 @@
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (dragStart) {
-        const x = Math.min(dragStart.x, dragStart.currentX);
-        const y = Math.min(dragStart.y, dragStart.currentY);
-        const w = Math.abs(dragStart.currentX - dragStart.x);
-        const h = Math.abs(dragStart.currentY - dragStart.y);
+        const anchor = dragStart.world;
+        const ax = anchor ? anchor.x * m.scale + m.tx : dragStart.x;
+        const ay = anchor ? anchor.y * m.scale + m.ty : dragStart.y;
+        const x = Math.min(ax, dragStart.currentX);
+        const y = Math.min(ay, dragStart.currentY);
+        const w = Math.abs(dragStart.currentX - ax);
+        const h = Math.abs(dragStart.currentY - ay);
         ctx.fillStyle = '#4ade8030';
         ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = '#4ade80';
@@ -290,7 +331,8 @@
     // forget units that have died
     const alive = new Set(snapshot.units.map(unit => unit[0]));
     for (const id of selected) if (!alive.has(id)) selected.delete(id);
-    if (!snapshot.buildings.some(b => b[4] === selectedBuilding && b[0] === activeTeam)) selectedBuilding = null;
+    const aliveBuildings = new Set(snapshot.buildings.filter(b => b[0] === activeTeam).map(b => b[4]));
+    for (const id of selectedBuildings) if (!aliveBuildings.has(id)) selectedBuildings.delete(id);
     document.getElementById('tick-stat').textContent = snapshot.tick.toLocaleString();
     document.getElementById('rate-stat').textContent = `${snapshot.stats.simTps.toFixed(1)} TPS`;
     document.getElementById('avg-stat').textContent = `${snapshot.stats.tickAvgMs.toFixed(2)} ms`;
@@ -301,8 +343,9 @@
   }
   function updateSelectionCount() {
     const resources = activeTeam >= 0 && snapshot ? ` · Resources: ${snapshot.resources[activeTeam].toLocaleString()}` : '';
-    selectionCount.textContent = `Selected: ${selectedBuilding !== null ? 'building' : selected.size.toLocaleString()}${resources}`;
+    selectionCount.textContent = `Selected: ${selected.size} units / ${selectedBuildings.size} buildings${resources}`;
     updateBuildingInfo();
+    updateUnitInfo();
   }
   async function poll() {
     try {
@@ -319,7 +362,7 @@
   function chooseTeam(team) {
     if (activeTeam !== team) {
       selected.clear();
-      selectedBuilding = null; lastClick = null;
+      selectedBuildings.clear(); lastClick = null;
       chooseBuilding(null);
     }
     activeTeam = team;
@@ -357,7 +400,7 @@
         portrait: currentOrientation === 'portrait'
       });
       selected.clear();
-      selectedBuilding = null; lastClick = null;
+      selectedBuildings.clear(); lastClick = null;
       zoom = 1;
       panX = 0;
       panY = 0;
@@ -431,6 +474,7 @@
     buildingKind = kind;
     lastClick = null;
     updateBuildingInfo();
+    updateUnitInfo();
     buildingPoint = null;
     mousePoint = null;
     buildMessage = '';
@@ -470,29 +514,55 @@
   document.getElementById('cancel-build').addEventListener('click', () => chooseBuilding(null));
   confirmBuild.addEventListener('click', () => placeBuilding(currentBuilding()));
 
+  function selectedBuildingRows() {
+    return snapshot?.buildings.filter(b => b[0] === activeTeam && selectedBuildings.has(b[4])) ?? [];
+  }
   function updateBuildingInfo() {
     const panel = document.getElementById('building-info');
-    const b = snapshot?.buildings.find(b => b[4] === selectedBuilding && b[0] === activeTeam);
-    panel.hidden = !b || buildingKind !== null;
-    if (!b) return;
-    const [, , , producer, , hp, maxHp, queued, ticks] = b;
-    document.getElementById('building-name').textContent = producer ? 'Producer' : 'Gatherer';
-    document.getElementById('building-health').textContent = `HP ${hp.toFixed(0)} / ${maxHp.toFixed(0)}`;
-    document.getElementById('building-queue').textContent = producer
-      ? `Queue: ${queued}${queued ? ' · ' + (ticks / 20).toFixed(1) + 's' : ''}`
-      : `+25 resources in ${(ticks / 20).toFixed(1)}s`;
-    const button = document.getElementById('make-unit');
-    button.hidden = !producer;
-    button.disabled = taskBusy || snapshot.resources[activeTeam] < 10;
+    const rows = selectedBuildingRows();
+    panel.hidden = !rows.length || buildingKind !== null;
+    if (!rows.length) return;
+    const allProducers = rows.every(b => b[3] === 1), allGatherers = rows.every(b => b[3] === 0);
+    const name = allProducers ? 'Producer' : allGatherers ? 'Gatherer' : 'Mixed buildings';
+    const sum = index => rows.reduce((total, b) => total + b[index], 0);
+    document.getElementById('building-name').textContent = rows.length > 1 ? `${rows.length} ${name}${allProducers || allGatherers ? 's' : ''}` : name;
+    document.getElementById('building-health').textContent = `HP ${sum(5).toFixed(0)} / ${sum(6).toFixed(0)}`;
+    document.getElementById('building-queue').textContent = allProducers
+      ? `Queue: ${sum(7)}${sum(7) ? ' · ' + (Math.min(...rows.filter(b => b[7] > 0).map(b => b[8])) / 20).toFixed(1) + 's to next' : ''}`
+      : allGatherers ? `+${rows.length * 25} resources / 5s` : 'Select one building type to queue tasks';
+    const teamUnits = snapshot.units.filter(u => u[1] === activeTeam).length;
+    const committed = teamUnits + snapshot.buildings.filter(b => b[0] === activeTeam).reduce((sum, b) => sum + b[7], 0);
+    for (const id of ['make-unit', 'make-ten']) {
+      const button = document.getElementById(id);
+      button.hidden = !allProducers;
+      button.disabled = taskBusy || snapshot.resources[activeTeam] < 10 || committed >= snapshot.teamCap;
+    }
   }
-  document.getElementById('make-unit').addEventListener('click', async () => {
-    if (selectedBuilding === null || activeTeam < 0 || taskBusy || scenarioBusy) return;
+  function updateUnitInfo() {
+    const panel = document.getElementById('unit-info');
+    const unit = selected.size === 1 ? snapshot?.units.find(u => selected.has(u[0])) : null;
+    const stats = snapshot?.unitStats;
+    panel.hidden = !unit || !stats || buildingKind !== null;
+    if (!unit || !stats) return;
+    const fraction = unit[4] ?? 1;
+    document.getElementById('unit-health').textContent = `HP ${Math.round(fraction * stats.maxHp)} / ${stats.maxHp}`;
+    document.getElementById('unit-hp-bar').style.width = `${fraction * 100}%`;
+    document.getElementById('unit-speed').textContent = `Max speed: ${stats.speed} / s`;
+    const attack = (label, a) => `${label}: ${a[0]} dmg · ${a[1]} rng · ${a[2]}s`;
+    document.getElementById('unit-melee').textContent = attack('Melee', stats.melee);
+    document.getElementById('unit-ranged').textContent = attack('Ranged', stats.ranged);
+  }
+  async function queueUnits(count) {
+    const rows = selectedBuildingRows();
+    if (!rows.length || !rows.every(b => b[3] === 1) || activeTeam < 0 || taskBusy || scenarioBusy) return;
     const status = document.getElementById('task-status');
     taskBusy = true; status.textContent = ''; updateBuildingInfo();
-    try { await post('/api/building-task', { team: activeTeam, building: selectedBuilding }); }
+    try { await post('/api/building-task', { team: activeTeam, buildings: rows.map(b => b[4]), count }); }
     catch (error) { status.textContent = error.message; }
     finally { taskBusy = false; updateBuildingInfo(); }
-  });
+  }
+  document.getElementById('make-unit').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1));
+  document.getElementById('make-ten').addEventListener('click', () => queueUnits(10));
 
   function stopUnits() {
     if (activeTeam < 0 || !selected.size) return;
@@ -508,7 +578,7 @@
   }
   function zoomAt(point, factor) {
     const before = worldAt(point.x, point.y);
-    zoom = Math.max(0.2, Math.min(12, zoom * factor));
+    zoom = Math.max(1, Math.min(12, zoom * factor));
     const worldWidth = snapshot?.worldWidth ?? 1920;
     const worldHeight = snapshot?.worldHeight ?? 1080;
     const scale = Math.min(canvas.clientWidth / worldWidth, canvas.clientHeight / worldHeight) * zoom;
@@ -581,7 +651,7 @@
     return activeTeam < 0 && (tool === 'select' || tool === 'move') ? 'pan' : tool;
   }
   function boxFrom(point) {
-    return { ...point, currentX: point.x, currentY: point.y,
+    return { ...point, world: worldAt(point.x, point.y), currentX: point.x, currentY: point.y,
       shift: modifier === 'add', ctrl: modifier === 'remove', pickRadius: 24 };
   }
   // At phone zoom a tile is only a pixel or two wide, so fill in the tiles a swipe jumps over.
@@ -669,6 +739,7 @@
   canvas.addEventListener('pointerdown', event => {
     const point = pointerPosition(event);
     if (event.pointerType !== 'mouse') {
+      edgePoint = null;
       event.preventDefault();
       touchDown(event, point);
       return;
@@ -696,7 +767,7 @@
       return;
     }
     if (event.button === 0 && activeTeam >= 0) {
-      dragStart = { ...point, currentX: point.x, currentY: point.y, shift: event.shiftKey, ctrl: event.ctrlKey };
+      dragStart = { ...point, world: worldAt(point.x, point.y), currentX: point.x, currentY: point.y, shift: event.shiftKey, ctrl: event.ctrlKey };
       canvas.setPointerCapture(event.pointerId);
     }
     if (event.button === 2) orderAt(point, event.shiftKey);
@@ -704,6 +775,7 @@
   canvas.addEventListener('pointermove', event => {
     const point = pointerPosition(event);
     if (event.pointerType !== 'mouse') return touchMove(event, point);
+    edgePoint = point;
     if (buildingKind !== null) {
       if (touchPlacement) { touchPlacement = false; updateBuildControls(); }
       mousePoint = point;
@@ -723,54 +795,51 @@
     if (!snapshot || activeTeam < 0 || !dragStart) return;
     const start = dragStart;
     dragStart = null;
-    const dx = point.x - start.x, dy = point.y - start.y;
-    const additive = start.shift || start.ctrl;
-    if (Math.hypot(dx, dy) >= 4) {
-      lastClick = null; selectedBuilding = null;
-      const a = worldAt(start.x, start.y), b = worldAt(point.x, point.y);
-      const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
-      const minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
-      const hits = snapshot.units.filter(unit => unit[1] === activeTeam && unit[2] >= minX && unit[2] <= maxX && unit[3] >= minY && unit[3] <= maxY).map(unit => unit[0]);
-      if (!additive) selected.clear();
-      for (const id of hits) start.ctrl ? selected.delete(id) : selected.add(id);
-      updateSelectionCount();
+    const replace = !start.shift && !start.ctrl;
+    if (replace) { selected.clear(); selectedBuildings.clear(); }
+    const apply = (set, id) => start.ctrl ? set.delete(id) : set.add(id);
+    const w = worldAt(point.x, point.y), size = snapshot.buildingSize;
+    if (Math.hypot(point.x - start.x, point.y - start.y) >= 4) {
+      lastClick = null;
+      const a = start.world ?? worldAt(start.x, start.y);
+      const minX = Math.min(a.x, w.x), maxX = Math.max(a.x, w.x);
+      const minY = Math.min(a.y, w.y), maxY = Math.max(a.y, w.y);
+      for (const [id, team, x, y] of snapshot.units)
+        if (team === activeTeam && x >= minX && x <= maxX && y >= minY && y <= maxY) apply(selected, id);
     } else {
-      let hit = null, best = (start.pickRadius ?? 11) ** 2;
-      for (const unit of snapshot.units) {
-        if (unit[1] !== activeTeam) continue;
-        const sx = unit[2] * metrics().scale + metrics().tx;
-        const sy = unit[3] * metrics().scale + metrics().ty;
-        const distance = (sx - point.x) ** 2 + (sy - point.y) ** 2;
-        if (distance < best) { best = distance; hit = unit[0]; }
+      const building = snapshot.buildings.find(([team,x,y]) => team === activeTeam && w.x >= x && w.x < x+size && w.y >= y && w.y < y+size);
+      let hit = building ? { id: building[4], type: 'building', kind: building[3] } : null;
+      if (!hit) {
+        let best = (start.pickRadius ?? 11) ** 2;
+        const m = metrics();
+        for (const [id, team, x, y] of snapshot.units) {
+          if (team !== activeTeam) continue;
+          const distance = (x*m.scale + m.tx - point.x)**2 + (y*m.scale + m.ty - point.y)**2;
+          if (distance < best) { best = distance; hit = { id, type: 'unit' }; }
+        }
       }
-      if (!additive) selected.clear();
-      selectedBuilding = null;
-      if (hit !== null) {
+      if (hit) {
         const now = performance.now();
-        const double = lastClick && lastClick.id === hit && now - lastClick.time <= 350
+        const double = lastClick && lastClick.id === hit.id && lastClick.type === hit.type && now - lastClick.time <= 350
           && Math.hypot(point.x - lastClick.x, point.y - lastClick.y) <= 24;
         if (double) {
           const a = worldAt(0, 0), b = worldAt(canvas.clientWidth, canvas.clientHeight);
-          for (const [id, team, x, y] of snapshot.units) {
-            if (team === activeTeam && x >= a.x && x <= b.x && y >= a.y && y <= b.y)
-              start.ctrl ? selected.delete(id) : selected.add(id);
+          if (hit.type === 'unit') {
+            for (const [id, team, x, y] of snapshot.units)
+              if (team === activeTeam && x >= a.x && x <= b.x && y >= a.y && y <= b.y) apply(selected, id);
+          } else {
+            for (const [team, x, y, kind, id] of snapshot.buildings)
+              if (team === activeTeam && kind === hit.kind && x <= b.x && x+size >= a.x && y <= b.y && y+size >= a.y) apply(selectedBuildings, id);
           }
           lastClick = null;
         } else {
-          start.ctrl ? selected.delete(hit) : selected.add(hit);
-          lastClick = { id: hit, time: now, x: point.x, y: point.y };
+          apply(hit.type === 'unit' ? selected : selectedBuildings, hit.id);
+          lastClick = { ...hit, time: now, x: point.x, y: point.y };
         }
-      } else {
-        lastClick = null;
-        if (!additive) {
-          const w = worldAt(point.x, point.y), size = snapshot.buildingSize;
-          const building = snapshot.buildings.find(([team,x,y]) => team === activeTeam && w.x >= x && w.x < x+size && w.y >= y && w.y < y+size);
-          selectedBuilding = building?.[4] ?? null;
-          document.getElementById('task-status').textContent = '';
-        }
-      }
-      updateSelectionCount();
+      } else lastClick = null;
+      document.getElementById('task-status').textContent = '';
     }
+    updateSelectionCount();
   }
   canvas.addEventListener('pointerup', event => {
     const point = pointerPosition(event);
@@ -779,7 +848,7 @@
     if (event.button === 0 && dragStart) finishSelection(point);
     if (event.button === 0) lastEditedTile = '';
   });
-  canvas.addEventListener('pointerleave', () => { mousePoint = null; });
+  canvas.addEventListener('pointerleave', () => { mousePoint = null; edgePoint = null; });
   canvas.addEventListener('pointercancel', event => {
     touches.delete(event.pointerId);
     gesture = touches.size ? { type: 'done' } : null;
@@ -791,6 +860,10 @@
     zoomAt(pointerPosition(event), Math.exp(-event.deltaY * 0.001));
   }, { passive: false });
   window.addEventListener('keydown', event => {
+    if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
+      if (event.target?.tagName === 'SELECT') return;
+      event.preventDefault(); cameraKeys.add(event.key); return;
+    }
     if (event.repeat) return;
     if (event.key === 'Escape' && buildingKind !== null) { chooseBuilding(null); return; }
     if (['g', 'p'].includes(event.key.toLowerCase())) {
@@ -810,9 +883,11 @@
     else if (event.key.toLowerCase() === 'e') stopUnits();
   });
   window.addEventListener('keyup', event => {
+    cameraKeys.delete(event.key);
     if (['b', 'v'].includes(event.key.toLowerCase())) { editMode = null; lastEditedTile = ''; }
   });
   window.addEventListener('blur', () => {
+    cameraKeys.clear(); edgePoint = null;
     editMode = null;
     panStart = null;
     dragStart = null;

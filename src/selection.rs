@@ -20,6 +20,12 @@ pub enum SelectMode {
     Remove,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionHit {
+    Unit(hecs::Entity),
+    Building(BuildingId),
+}
+
 struct Drag {
     screen: Vec2,
     world: Vec2,
@@ -29,7 +35,7 @@ struct Drag {
 #[derive(Default)]
 pub struct Selection {
     pub units: BTreeSet<hecs::Entity>,
-    pub building: Option<BuildingId>,
+    pub buildings: BTreeSet<BuildingId>,
     drag: Option<Drag>,
 }
 
@@ -38,7 +44,7 @@ impl Selection {
         self.drag = Some(Drag { screen, world });
     }
 
-    /// Selects what was clicked or boxed since `press`
+    /// Selects friendly units or buildings by click. Area selection targets units only.
     pub fn release(
         &mut self,
         game: &mut Game,
@@ -47,40 +53,66 @@ impl Selection {
         world: Vec2,
         zoom: f32,
         mode: SelectMode,
-    ) -> Option<hecs::Entity> {
+    ) -> Option<SelectionHit> {
         let drag = self.drag.take()?;
-
-        let click = drag.screen.distance(screen) < DRAG_THRESHOLD;
-        let hit = if click { game.unit_at(team, to_sim(world), to_sim_scalar(PICK_PIXELS / zoom)) } else { None };
-        if click && hit.is_none() && mode == SelectMode::Replace {
-            self.units.clear();
-            self.building = game.building_at(team, to_sim(world));
+        if drag.screen.distance(screen) >= DRAG_THRESHOLD {
+            let picked = game.units_in(team, to_sim(drag.world), to_sim(world));
+            self.apply_units(picked, mode);
             return None;
         }
-        let picked = if click { hit.into_iter().collect() } else {
-            game.units_in(team, to_sim(drag.world), to_sim(world))
-        };
-        self.building = None;
-
-        match mode {
-            SelectMode::Replace => self.units = picked.into_iter().collect(),
-            SelectMode::Add => self.units.extend(picked),
-            SelectMode::Remove => {
-                for unit in picked {
-                    self.units.remove(&unit);
-                }
-            }
+        let world = to_sim(world);
+        let hit = game.building_at(team, world).map(SelectionHit::Building)
+            .or_else(|| game.unit_at(team, world, to_sim_scalar(PICK_PIXELS / zoom)).map(SelectionHit::Unit));
+        match hit {
+            Some(SelectionHit::Building(id)) => self.apply_buildings([id], mode),
+            Some(SelectionHit::Unit(id)) => self.apply_units([id], mode),
+            None if mode == SelectMode::Replace => self.clear(),
+            _ => {}
         }
         hit
     }
 
-    pub fn select_visible(&mut self, game: &mut Game, team: hecs::Entity, a: Vec2, b: Vec2, mode: SelectMode) {
-        let picked = game.units_in(team, to_sim(a), to_sim(b));
-        self.building = None;
+    fn apply_units(&mut self, picked: impl IntoIterator<Item = hecs::Entity>, mode: SelectMode) {
         match mode {
-            SelectMode::Replace => self.units = picked.into_iter().collect(),
+            SelectMode::Replace => {
+                self.units = picked.into_iter().collect();
+                self.buildings.clear();
+            }
             SelectMode::Add => self.units.extend(picked),
             SelectMode::Remove => for id in picked { self.units.remove(&id); },
+        }
+    }
+
+    fn apply_buildings(&mut self, picked: impl IntoIterator<Item = BuildingId>, mode: SelectMode) {
+        match mode {
+            SelectMode::Replace => {
+                self.buildings = picked.into_iter().collect();
+                self.units.clear();
+            }
+            SelectMode::Add => self.buildings.extend(picked),
+            SelectMode::Remove => for id in picked { self.buildings.remove(&id); },
+        }
+    }
+
+    pub fn select_visible(&mut self, game: &mut Game, team: hecs::Entity, a: Vec2, b: Vec2, mode: SelectMode) {
+        self.apply_units(game.units_in(team, to_sim(a), to_sim(b)), mode);
+    }
+
+    /// All current units share one type. Buildings use their real building type.
+    pub fn select_visible_like(&mut self, game: &mut Game, team: hecs::Entity, hit: SelectionHit, a: Vec2, b: Vec2, mode: SelectMode) {
+        match hit {
+            SelectionHit::Unit(_) => self.select_visible(game, team, a, b, mode),
+            SelectionHit::Building(id) => {
+                let Some(building) = game.building(id) else { return };
+                let kind = building.building_type();
+                let (min, max) = (to_sim(a.min(b)), to_sim(a.max(b)));
+                let picked = game.buildings().iter().filter(|b| {
+                    let hi = b.max();
+                    b.team == team && b.building_type() == kind
+                        && b.min.x <= max.x && hi.x >= min.x && b.min.y <= max.y && hi.y >= min.y
+                }).map(|b| b.id);
+                self.apply_buildings(picked, mode);
+            }
         }
     }
 
@@ -90,14 +122,14 @@ impl Selection {
 
     pub fn clear(&mut self) {
         self.units.clear();
-        self.building = None;
+        self.buildings.clear();
         self.drag = None;
     }
 
     /// Forgets units that have died
     pub fn retain_alive(&mut self, game: &Game) {
         self.units.retain(|&unit| game.entities.contains(unit));
-        if self.building.is_some_and(|id| game.building(id).is_none()) { self.building = None; }
+        self.buildings.retain(|&id| game.building(id).is_some());
     }
 
     /// Only explicitly selected units receive orders.
@@ -160,11 +192,39 @@ mod tests {
         assert!(game.place_building(team, to_sim(vec2(64.0,64.0)), BuildingType::Producer.kind(20)));
         let mut selection = Selection::default();
         drag(&mut selection, &mut game, team, vec2(64.0,64.0), vec2(64.0,64.0), SelectMode::Replace);
-        assert_eq!(selection.building, Some(game.buildings()[0].id));
+        assert_eq!(selection.buildings, [game.buildings()[0].id].into_iter().collect());
         assert!(selection.recipients(&mut game, team).is_empty());
         selection.select_visible(&mut game, team, Vec2::ZERO, vec2(100.0,100.0), SelectMode::Replace);
-        assert_eq!(selection.building, None);
+        assert!(selection.buildings.is_empty());
         assert_eq!(selection.recipients(&mut game, team), vec![near]);
+    }
+
+    #[test]
+    fn visible_buildings_match_type_and_area_only_selects_units() {
+        use crate::game::BuildingType;
+        let mut game = Game::new(to_sim(vec2(320.0, 320.0)));
+        let team = game.spawn_team();
+        let other = game.spawn_team();
+        for (owner, x, kind) in [
+            (team, 64.0, BuildingType::Producer),
+            (team, 128.0, BuildingType::Producer),
+            (team, 192.0, BuildingType::Gatherer),
+            (team, 256.0, BuildingType::Producer),
+            (other, 304.0, BuildingType::Producer),
+        ] {
+            assert!(game.place_building(owner, to_sim(vec2(x, 64.0)), kind.kind(20)));
+        }
+        let a = game.buildings()[0].id;
+        let b = game.buildings()[1].id;
+        let unit = game.spawn_unit(to_sim(vec2(40.0, 120.0)), TeamMember(team));
+        let mut selection = Selection::default();
+        selection.select_visible_like(&mut game, team, SelectionHit::Building(a), Vec2::ZERO, vec2(220.0, 180.0), SelectMode::Replace);
+        assert_eq!(selection.buildings, [a,b].into_iter().collect());
+        drag(&mut selection, &mut game, team, vec2(64.0,64.0), vec2(64.0,64.0), SelectMode::Remove);
+        assert_eq!(selection.buildings, [b].into_iter().collect());
+        drag(&mut selection, &mut game, team, Vec2::ZERO, vec2(220.0,180.0), SelectMode::Replace);
+        assert!(selection.buildings.is_empty());
+        assert_eq!(selection.units, [unit].into_iter().collect());
     }
 
     #[test]

@@ -173,7 +173,8 @@ pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) ->
         Command::SetTeamTask { team: target, .. }
         | Command::ClearTeamTask { team: target }
         | Command::PlaceBuilding { team: target, .. }
-        | Command::QueueBuildingTask { team: target, .. } => {
+        | Command::QueueBuildingTask { team: target, .. }
+        | Command::QueueBuildingTasks { team: target, .. } => {
             if *target != team {
                 return None;
             }

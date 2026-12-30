@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0004;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0005;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -167,6 +167,14 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(3);
             put_u64(out, team.to_bits().get());
         }
+        Command::QueueBuildingTasks { team, buildings, task, count } => {
+            out.push(7);
+            put_u64(out, team.to_bits().get());
+            out.extend((buildings.len() as u32).to_le_bytes());
+            for id in buildings { out.extend(id.to_le_bytes()); }
+            out.push(match task { BuildingTask::MakeUnit => 0 });
+            out.push(*count);
+        }
         Command::QueueBuildingTask { team, building, task } => {
             out.push(6);
             put_u64(out, team.to_bits().get());
@@ -253,6 +261,16 @@ impl Reader<'_> {
             3 => Command::ClearTeamTask {
                 team: self.entity()?,
             },
+            7 => {
+                let team = self.entity()?;
+                let len = self.u32()? as usize;
+                if len > self.0.len() / 4 { return None; }
+                let buildings = (0..len).map(|_| self.u32()).collect::<Option<Vec<_>>>()?;
+                let task = match self.u8()? { 0 => BuildingTask::MakeUnit, _ => return None };
+                let count = self.u8()?;
+                if !(1..=10).contains(&count) { return None; }
+                Command::QueueBuildingTasks { team, buildings, task, count }
+            }
             6 => Command::QueueBuildingTask {
                 team: self.entity()?,
                 building: self.u32()?,
@@ -296,6 +314,22 @@ mod tests {
                 if t == team));
         *bytes.last_mut().unwrap() = 255;
         assert!(ClientMessage::decode(&bytes).is_none());
+    }
+
+    #[test]
+    fn batch_task_round_trip_rejects_invalid_count() {
+        let team = hecs::World::new().spawn(());
+        let message = ClientMessage::Command(Command::QueueBuildingTasks {
+            team, buildings: vec![4, 9], task: BuildingTask::MakeUnit, count: 10,
+        });
+        let mut bytes = message.encode();
+        assert!(matches!(ClientMessage::decode(&bytes),
+            Some(ClientMessage::Command(Command::QueueBuildingTasks { team: t, buildings, task: BuildingTask::MakeUnit, count: 10 }))
+                if t == team && buildings == vec![4, 9]));
+        for invalid in [0, 11] {
+            *bytes.last_mut().unwrap() = invalid;
+            assert!(ClientMessage::decode(&bytes).is_none());
+        }
     }
 
     #[test]

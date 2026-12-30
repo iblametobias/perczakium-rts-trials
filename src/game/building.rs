@@ -244,15 +244,40 @@ impl Game {
         self.resources(team) >= cost && self.committed_units(team) < unit_cap as usize
     }
 
+    /// Distribute a batch one task at a time to the shortest eligible queue.
+    /// Ties prefer less time remaining, then the stable building ID.
+    /// Resources and population are committed per task, so partial batches succeed.
+    pub fn queue_building_tasks(&mut self, team: hecs::Entity, ids: &[BuildingId], task: BuildingTask, count: u8) -> u8 {
+        let mut candidates: Vec<usize> = ids.iter()
+            .filter_map(|id| self.buildings.binary_search_by_key(id, |b| b.id).ok())
+            .filter(|&i| self.buildings[i].team == team && matches!(self.buildings[i].kind, BuildingKind::Producer { .. }))
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut committed = self.committed_units(team);
+        let mut added = 0;
+        for _ in 0..count.min(10) {
+            let resources = self.resources(team);
+            let Some(i) = candidates.iter().copied().filter(|&i| {
+                let BuildingKind::Producer { cost, unit_cap, .. } = self.buildings[i].kind else { return false };
+                resources >= cost && committed < unit_cap as usize
+            }).min_by_key(|&i| {
+                let b = &self.buildings[i];
+                (b.tasks.len(), b.timer, b.id)
+            }) else { break };
+            let BuildingKind::Producer { cost, build_ticks, .. } = self.buildings[i].kind else { unreachable!() };
+            *self.resources.entry(team).or_default() -= cost;
+            let b = &mut self.buildings[i];
+            if b.tasks.is_empty() { b.timer = build_ticks; }
+            b.tasks.push_back(task);
+            committed += 1;
+            added += 1;
+        }
+        added
+    }
+
     pub fn queue_building_task(&mut self, team: hecs::Entity, id: BuildingId, task: BuildingTask) -> bool {
-        if !self.can_queue_building_task(team, id) { return false; }
-        let i = self.buildings.binary_search_by_key(&id, |b| b.id).expect("checked building");
-        let BuildingKind::Producer { cost, build_ticks, .. } = self.buildings[i].kind else { unreachable!() };
-        *self.resources.entry(team).or_default() -= cost;
-        let b = &mut self.buildings[i];
-        if b.tasks.is_empty() { b.timer = build_ticks; }
-        b.tasks.push_back(task);
-        true
+        self.queue_building_tasks(team, &[id], task, 1) == 1
     }
 
     /// Buildings act in stable placement order. Paid tasks wait for a free spawn.
@@ -340,6 +365,30 @@ mod tests {
 
     fn units(game: &Game) -> usize {
         game.entities.query::<&Unit>().iter().count()
+    }
+
+    #[test]
+    fn batch_balances_and_partially_fills_queues() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        let other = game.spawn_team();
+        let producer = BuildingKind::Producer { cost: 10, build_ticks: 3, unit_cap: 9 };
+        for (owner, x) in [(team, 64), (team, 128), (other, 192)] {
+            assert!(game.place_building(owner, SimVec2::from_ints(x, 64), producer));
+        }
+        let [a, b, foreign] = std::array::from_fn(|i| game.buildings()[i].id);
+        game.set_starting_resources(team, 75);
+        assert_eq!(game.queue_building_tasks(team, &[foreign, b, a, b, u32::MAX], BuildingTask::MakeUnit, 10), 7);
+        assert_eq!(game.building(a).unwrap().tasks.len(), 4);
+        assert_eq!(game.building(b).unwrap().tasks.len(), 3);
+        assert_eq!(game.building(foreign).unwrap().tasks.len(), 0);
+        assert_eq!(game.resources(team), 5);
+        game.set_starting_resources(team, 100);
+        assert_eq!(game.queue_building_tasks(team, &[b, a], BuildingTask::MakeUnit, 10), 2);
+        assert_eq!(game.building(a).unwrap().tasks.len(), 5);
+        assert_eq!(game.building(b).unwrap().tasks.len(), 4);
+        assert_eq!(game.resources(team), 80);
+        assert_eq!(game.queue_building_tasks(team, &[a,b], BuildingTask::MakeUnit, 10), 0);
     }
 
     #[test]

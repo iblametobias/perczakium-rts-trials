@@ -276,6 +276,14 @@ impl super::Command {
                     super::BuildingType::Producer => 1u8.hash(hash),
                 }
             }
+            Self::QueueBuildingTasks { team, buildings, task, count } => {
+                7u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                buildings.len().hash(hash);
+                for id in buildings { id.hash(hash); }
+                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash) }
+                count.hash(hash);
+            }
             Self::QueueBuildingTask { team, building, task } => {
                 6u8.hash(hash);
                 team.to_bits().get().hash(hash);

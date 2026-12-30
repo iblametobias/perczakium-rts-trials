@@ -30,10 +30,11 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [x] Select buildings and inspect their properties
 - [x] Replace automatic production with player-controlled production queues
   - [x] Queue Make Unit tasks
+  - [x] Multi-building queues and Ctrl-click batches (up to 10)
   - [ ] Select unit type and cancel production
   - [x] Validate resources and population limits
   - [ ] Set rally points
-- [ ] Define the initial economy and population rules
+- [x] Define the initial economy and population rules
 
 ### UI and controls
 - [ ] Separate game UI state from simulation and world rendering
@@ -45,7 +46,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
   - [ ] Minimap with camera viewport
   - [ ] Tooltips, costs and command feedback
 - [ ] Prevent UI interaction from triggering world commands
-- [ ] Replace mouse-follow camera with WASD, edge pan and zoom
+- [x] Persistent camera with arrow keys, edge pan, middle drag and zoom
+- [x] Same-type double-click selection, unit-only area selection and single-unit stats
 - [ ] Control groups and keyboard shortcuts
 - [ ] Main menu, host/join screen and match settings
 - [ ] Use egui for debugging, profiling and settings if needed
@@ -53,8 +55,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 
 ### Match flow
 - [ ] Separate playable scenarios from the benchmark/demo world
-- [ ] Define starting bases, resources, units and spawn positions
-- [ ] Remove automatic opening orders from normal matches
+- [x] Define starting bases, resources, units and spawn positions
+- [x] Remove automatic opening orders from normal matches
 - [ ] Assign players and teams through match settings
 - [ ] Define victory, defeat and elimination conditions
 - [ ] End-of-match screen and return to lobby
