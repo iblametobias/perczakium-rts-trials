@@ -1,11 +1,12 @@
 use std::{
     collections::VecDeque,
+    io::ErrorKind,
     net::{SocketAddr, UdpSocket},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use renet::{ConnectionConfig, DefaultChannel, RenetClient};
-use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
+use renet_netcode::{ClientAuthentication, NetcodeClientTransport, NetcodeTransportError};
 
 use super::{
     protocol::{ClientMessage, Frame, PROTOCOL_ID, ServerMessage, Start},
@@ -62,9 +63,7 @@ impl Client {
         let dt = self.last.elapsed();
         self.last = Instant::now();
         self.renet.update(dt);
-        self.transport
-            .update(dt, &mut self.renet)
-            .map_err(|e| e.to_string())?;
+        ignore_transient(self.transport.update(dt, &mut self.renet))?;
 
         while let Some(bytes) = self.renet.receive_message(DefaultChannel::ReliableOrdered) {
             match ServerMessage::decode(&bytes).ok_or("malformed server message")? {
@@ -78,9 +77,7 @@ impl Client {
 
     /// Sends, call once a frame after issuing commands
     pub fn flush(&mut self) -> Result<(), String> {
-        self.transport
-            .send_packets(&mut self.renet)
-            .map_err(|e| e.to_string())
+        ignore_transient(self.transport.send_packets(&mut self.renet))
     }
 
     pub fn start(&self) -> Option<Start> {
@@ -142,6 +139,24 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.transport.disconnect();
+    }
+}
+
+/// A full send buffer or a short network drop only loses packets, which renet
+/// resends. A link that stays down ends in the netcode timeout
+fn ignore_transient(result: Result<(), NetcodeTransportError>) -> Result<(), String> {
+    match result {
+        Err(NetcodeTransportError::IO(error))
+            if matches!(
+                error.kind(),
+                ErrorKind::WouldBlock
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+            ) =>
+        {
+            Ok(())
+        }
+        result => result.map_err(|e| e.to_string()),
     }
 }
 
