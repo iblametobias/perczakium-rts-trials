@@ -22,8 +22,9 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [x] Passive resource generation
 - [x] Automatic unit production and population caps
 - [x] Solid building footprints and spawn placement
-- [ ] Player-controlled building placement with a footprint preview
-- [ ] Building costs, construction time and placement validation
+- [x] Player-controlled building placement with a footprint preview
+- [x] Reject blocked or out-of-map footprints at command execution
+- [ ] Building costs, construction time and advanced placement restrictions
 - [ ] Building health, destruction and restoration of occupied map tiles
 - [ ] Select buildings and inspect their properties
 - [ ] Replace automatic production with player-controlled production queues

@@ -13,6 +13,9 @@
 | `F1` | Cycle team targets |
 | `B` (hold) | Build walls under the cursor |
 | `V` (hold) | Erase walls under the cursor |
+| `G` / `P` | Choose Gatherer / Producer (also in the building palette) |
+| Left click in placement mode | Place the selected building |
+| Right click / Escape in placement mode | Cancel placement |
 | `Escape`/`Quit` | Exit and print profiler statistics |
 
 ## Multiplayer
@@ -38,6 +41,8 @@ Everyone needs the same build. Each player controls one team; walls are shared a
 ## Buildings
 
 Each team in the demo starts with two buildings. The gatherer (square mark) adds 25 resources every 5 s. The producer (round mark) spends 10 and builds a unit in 2 s, up to twice the starting team size. Built units appear idle next to the producer. Buildings are solid like walls, cannot be erased and take no damage.
+
+Choose a team, then a building in the palette or press G/P. The green or red preview shows its tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Placement is currently free and instantaneous at the scheduled simulation tick. The footprint must be inside the map and clear of walls, buildings and unit colliders. Multiplayer placement is restricted to your own team; conflicting commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
 ## Formations
 

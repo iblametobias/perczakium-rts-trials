@@ -3,7 +3,7 @@ use std::{error::Error, fmt};
 
 use crate::map::Tile;
 
-use super::Game;
+use super::{BuildingType, Game};
 
 /// A state-changing player action scheduled for a simulation tick.
 #[derive(Debug, Clone)]
@@ -22,6 +22,11 @@ pub enum Command {
     },
     ClearTeamTask {
         team: hecs::Entity,
+    },
+    PlaceBuilding {
+        team: hecs::Entity,
+        center: SimVec2,
+        kind: BuildingType,
     },
     SetTile {
         position: SimVec2,
@@ -100,6 +105,9 @@ impl Game {
                 Command::SetTeamTask { team, destination } => self.set_task(destination, team),
                 Command::ClearTeamTask { team } => self.unset_task(team),
                 Command::SetTile { position, tile } => self.set_tile(position, tile),
+                Command::PlaceBuilding { team, center, kind } => {
+                    self.place_building(team, center, kind.kind(self.building_unit_cap));
+                }
             }
         }
     }

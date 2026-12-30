@@ -9,7 +9,7 @@ use std::{
 
 use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{Building, BuildingKind, Command, Health, Position, TeamMember, Unit},
+    game::{Building, BuildingKind, BuildingType, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -357,6 +357,33 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
         }
         "/api/cycle" => {
             state.world.cycle_tasks();
+            Ok("{\"ok\":true}".to_owned())
+        }
+        "/api/build" => {
+            let team = integer_field(body, "team")?;
+            if team >= TEAM_COUNT {
+                return Err("select a team first".to_owned());
+            }
+            let kind = match integer_field(body, "kind")? {
+                0 => BuildingType::Gatherer,
+                1 => BuildingType::Producer,
+                _ => return Err("unknown building type".to_owned()),
+            };
+            // Do not clamp out-of-map building requests into valid locations.
+            let x = number_field(body, "x")?;
+            let y = number_field(body, "y")?;
+            if !(0.0..=f64::from(state.world_width)).contains(&x)
+                || !(0.0..=f64::from(state.world_height)).contains(&y)
+            {
+                return Err("building outside map".to_owned());
+            }
+            let center = world_position(body, state.world_width, state.world_height)?;
+            if !state.world.game.can_place_building(center) {
+                return Err("building footprint is blocked".to_owned());
+            }
+            let team = state.world.teams[team];
+            state.world.game.queue_next_command(Command::PlaceBuilding { team, center, kind })
+                .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/tile" => {

@@ -170,7 +170,9 @@ pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) ->
                     .is_ok_and(|member| member.0 == team)
             });
         }
-        Command::SetTeamTask { team: target, .. } | Command::ClearTeamTask { team: target } => {
+        Command::SetTeamTask { team: target, .. }
+        | Command::ClearTeamTask { team: target }
+        | Command::PlaceBuilding { team: target, .. } => {
             if *target != team {
                 return None;
             }

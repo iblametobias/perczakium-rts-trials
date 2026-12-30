@@ -9,7 +9,7 @@ use crate::{
     sim_math::*,
 };
 
-use super::{Game, Position, TeamMember, Unit};
+use super::{Collider, Game, Position, Team, TeamMember, Unit};
 
 /// Side of a building's footprint in tiles
 const SIZE_TILES: i32 = 4;
@@ -19,6 +19,29 @@ const SPAWN_RADIUS: SimScalar = s!(1.6);
 const SPAWN_STEP: SimScalar = s!(4);
 /// Rows of spawn spots around a building
 const SPAWN_RINGS: i32 = 3;
+
+/// Player-facing building types. Only these identifiers travel over the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildingType {
+    Gatherer,
+    Producer,
+}
+
+impl BuildingType {
+    pub fn kind(self, unit_cap: u32) -> BuildingKind {
+        match self {
+            Self::Gatherer => BuildingKind::Gatherer { amount: 25, interval: 100 },
+            Self::Producer => BuildingKind::Producer { cost: 10, build_ticks: 40, unit_cap },
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gatherer => "Gatherer",
+            Self::Producer => "Producer",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum BuildingKind {
@@ -78,23 +101,47 @@ impl Game {
         self.resources.get(&team).copied().unwrap_or(0)
     }
 
-    /// Places a building on the tiles around `center`. False if any of them is
-    /// off the map or already a wall
+    /// Corner of the same tile-aligned footprint used by placement and preview.
+    pub fn building_min(&self, center: SimVec2) -> SimVec2 {
+        let half = SimVec2::splat(Building::size() / s!(2));
+        self.map.tiles.tile_to_position(self.map.tiles.position_to_tile(center - half))
+    }
+
+    /// Reject walls, partial edge tiles and any intersecting unit collider.
+    pub fn can_place_building(&self, center: SimVec2) -> bool {
+        if !center.in_world_range() { return false; }
+        let min = self.building_min(center);
+        let max = min + SimVec2::splat(Building::size());
+        if min.x < s!(0) || min.y < s!(0) || max.x > self.map_border.x || max.y > self.map_border.y {
+            return false;
+        }
+        let first = self.map.tiles.position_to_tile(min);
+        if !(0..SIZE_TILES).all(|y| (0..SIZE_TILES).all(|x| self.map.is_open(first + ivec2(x, y)))) {
+            return false;
+        }
+        self.entities.query::<(&Position, &Collider)>().iter().all(|(pos, col)| {
+            let nearest = pos.0.clamp(min, max);
+            let d = pos.0 - nearest;
+            d.x.abs() >= col.radius || d.y.abs() >= col.radius
+                || d.length_squared() >= col.radius * col.radius
+        })
+    }
+
+    /// Places a building if its owner and footprint are valid.
     pub fn place_building(
         &mut self,
         team: hecs::Entity,
         center: SimVec2,
         kind: BuildingKind,
     ) -> bool {
-        let half = SimVec2::splat(Building::size() / s!(2));
-        let first = self.map.tiles.position_to_tile(center - half);
+        if self.entities.get::<&Team>(team).is_err() || !self.can_place_building(center) {
+            return false;
+        }
+        let first = self.map.tiles.position_to_tile(self.building_min(center));
         let tiles = || {
             (0..SIZE_TILES)
                 .flat_map(move |y| (0..SIZE_TILES).map(move |x| first + ivec2(x, y)))
         };
-        if !tiles().all(|tile| self.map.is_open(tile)) {
-            return false;
-        }
         for tile in tiles() {
             let i = self.map.tiles.tile_to_index(tile).expect("open tile");
             self.map.tiles[i] = Tile::Wall;
@@ -254,6 +301,53 @@ mod tests {
         assert_eq!(units(&game), 2);
         // 21 payouts, two units paid for
         assert_eq!(game.resources(team), 190);
+    }
+
+    #[test]
+    fn placement_rejects_walls_edges_units_and_invalid_teams() {
+        let mut game = Game::new(SimVec2::from_ints(324, 324));
+        let team = game.spawn_team();
+        let other = game.spawn_team();
+        let center = SimVec2::from_ints(64, 64);
+        assert!(game.can_place_building(center));
+        assert_eq!(game.building_min(SimVec2::from_ints(67, 69)), SimVec2::from_ints(48, 48));
+        assert!(!game.can_place_building(SimVec2::from_ints(4, 4)));
+        assert!(!game.can_place_building(SimVec2::from_ints(312, 312)));
+        game.set_tile(center, Tile::Wall);
+        assert!(!game.can_place_building(center));
+        game.set_tile(center, Tile::Open);
+        let unit = game.spawn_unit(SimVec2::from_ints(81, 64), TeamMember(other));
+        assert!(!game.can_place_building(center)); // collider overlaps the building edge
+        assert!(!game.place_building(unit, SimVec2::from_ints(160, 160), GATHERER));
+        game.entities.despawn(unit).unwrap();
+        assert!(game.place_building(team, center, GATHERER));
+        assert!(!game.can_place_building(center));
+    }
+
+    #[test]
+    fn simultaneous_placement_is_ordered_and_uses_configured_types() {
+        use super::super::Command;
+
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        game.building_unit_cap = 2;
+        let a = game.spawn_team();
+        let b = game.spawn_team();
+        let center = SimVec2::from_ints(64, 64);
+        let producer_center = SimVec2::from_ints(160, 160);
+        for (team, center, kind) in [
+            (a, center, BuildingType::Gatherer),
+            (b, center, BuildingType::Producer),
+            (a, producer_center, BuildingType::Producer),
+        ] {
+            game.queue_next_command(Command::PlaceBuilding { team, center, kind }).unwrap();
+        }
+        assert!(game.buildings().is_empty());
+        game.update();
+        assert_eq!(game.buildings().len(), 2);
+        assert!(game.buildings().iter().all(|building| building.team == a));
+        assert!(matches!(game.buildings()[1].kind, BuildingKind::Producer { unit_cap: 2, .. }));
+        for _ in 0..250 { game.update(); }
+        assert_eq!(units(&game), 2);
     }
 
     #[test]

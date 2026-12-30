@@ -2,13 +2,13 @@
 
 use crate::{
     example::Config,
-    game::Command,
+    game::{BuildingType, Command},
     map::Tile,
     sim_math::{SimScalar, SimVec2},
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0002;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0003;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -167,6 +167,15 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(3);
             put_u64(out, team.to_bits().get());
         }
+        Command::PlaceBuilding { team, center, kind } => {
+            out.push(5);
+            put_u64(out, team.to_bits().get());
+            put_vec2(out, *center);
+            out.push(match kind {
+                BuildingType::Gatherer => 0,
+                BuildingType::Producer => 1,
+            });
+        }
         Command::SetTile { position, tile } => {
             out.push(4);
             put_vec2(out, *position);
@@ -238,6 +247,15 @@ impl Reader<'_> {
             3 => Command::ClearTeamTask {
                 team: self.entity()?,
             },
+            5 => Command::PlaceBuilding {
+                team: self.entity()?,
+                center: self.vec2()?,
+                kind: match self.u8()? {
+                    0 => BuildingType::Gatherer,
+                    1 => BuildingType::Producer,
+                    _ => return None,
+                },
+            },
             4 => Command::SetTile {
                 position: self.vec2()?,
                 tile: match self.u8()? {
@@ -248,5 +266,25 @@ impl Reader<'_> {
             },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn building_commands_round_trip_and_reject_unknown_types() {
+        let team = hecs::World::new().spawn(());
+        let center = SimVec2::from_ints(64, 80);
+        for kind in [BuildingType::Gatherer, BuildingType::Producer] {
+            let message = ClientMessage::Command(Command::PlaceBuilding { team, center, kind });
+            let mut bytes = message.encode();
+            assert!(matches!(ClientMessage::decode(&bytes),
+                Some(ClientMessage::Command(Command::PlaceBuilding { team: t, center: c, kind: k }))
+                    if t == team && c == center && k == kind));
+            *bytes.last_mut().unwrap() = 255;
+            assert!(ClientMessage::decode(&bytes).is_none());
+        }
     }
 }

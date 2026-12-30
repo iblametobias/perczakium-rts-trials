@@ -6,7 +6,7 @@ use std::{
 use super::{Client, Server};
 use crate::{
     example::{Config, TestWorld},
-    game::Command,
+    game::{BuildingType, Command},
     s,
     sim_math::SimVec2,
 };
@@ -45,6 +45,17 @@ fn two_peers_stay_identical() {
                             destination: SimVec2::new(s!(600) + s!(300) * player as i64, s!(300)),
                             append: false,
                         });
+                        // Each peer places a building, plus a spoofed placement for another team.
+                        client.send_command(&Command::PlaceBuilding {
+                            team: world.teams[player],
+                            center: SimVec2::from_ints(80 + 80 * player as i32, 80),
+                            kind: BuildingType::Gatherer,
+                        });
+                        client.send_command(&Command::PlaceBuilding {
+                            team: world.teams[(player + 1) % world.teams.len()],
+                            center: SimVec2::from_ints(80 + 80 * player as i32, 160),
+                            kind: BuildingType::Producer,
+                        });
                     }
                 }
             }
@@ -53,6 +64,16 @@ fn two_peers_stay_identical() {
         thread::sleep(Duration::from_millis(1));
     }
 
+    for world in worlds.iter().flatten() {
+        assert_eq!(world.game.buildings().len(), 10);
+        for player in 0..2 {
+            let center = SimVec2::from_ints(80 + 80 * player as i32, 80);
+            let min = world.game.building_min(center);
+            assert!(world.game.buildings().iter().any(|b| b.team == world.teams[player] && b.min == min));
+            let spoofed = world.game.building_min(SimVec2::from_ints(80 + 80 * player as i32, 160));
+            assert!(!world.game.buildings().iter().any(|b| b.min == spoofed));
+        }
+    }
     assert_eq!(hashes[0], hashes[1]);
     assert!(clients.iter().all(|c| c.desync.is_none()));
 }

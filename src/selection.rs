@@ -68,6 +68,10 @@ impl Selection {
         }
     }
 
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
     pub fn clear(&mut self) {
         self.units.clear();
         self.drag = None;

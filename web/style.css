@@ -102,3 +102,16 @@ select:focus-visible, button:focus-visible { outline: 2px solid #7dd3fc; outline
   .sim-stat:nth-child(3) { border-right: 0; }
   #help { left: 8px; bottom: 8px; max-width: calc(100% - 16px); }
 }
+
+/* Building palette stays accessible on mouse, pen and touch layouts. */
+#build-panel { position: absolute; z-index: 3; top: 8px; left: 8px; max-width: calc(100% - 76px); display: grid; gap: 5px; background: #111922ed; border: 1px solid #34414d; border-radius: 7px; padding: 6px; }
+.build-options, #build-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+#build-actions[hidden], #confirm-build[hidden] { display: none; }
+.build-options button { display: flex; align-items: center; gap: 5px; }
+.building-mark { display: inline-block; width: 10px; height: 10px; background: #aebbc7; }
+.building-mark.round { border-radius: 50%; }
+#build-status { font-size: 11px; color: #dce5ed; }
+#build-status:empty { display: none; }
+#confirm-build { background: #24465b; border-color: #477c9b; }
+body.touch #build-panel kbd { display: none; }
+@media (max-width: 380px) { #build-panel kbd { display: none; } }

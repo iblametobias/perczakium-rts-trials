@@ -2,7 +2,7 @@
 
 use crate::{
     game::{
-        Attack, BuildingKind, Collider, Command, Game, Health, KineticBody, Mass, Position, PreviousPosition,
+        Attack, BuildingType, Collider, Command, Game, Health, KineticBody, Mass, Position, PreviousPosition,
         Ranged, Resistance, Tasks, TeamMember, Thrust, Unit, Velocity, Weapons,
     },
     map::Tile,
@@ -75,12 +75,6 @@ const WALLS: [(i32, i32, i32, i32); 3] = [
 /// Distance of each team's spawn from its corner, on the base map
 const SPAWN_INSET: i32 = 240;
 const UNIT_SPACING: SimScalar = s!(4);
-const GATHERER: BuildingKind = BuildingKind::Gatherer {
-    amount: 25,
-    interval: 100,
-};
-const UNIT_COST: u32 = 10;
-const UNIT_BUILD_TICKS: u32 = 40;
 /// Teams that fight each other in the opening battle: the top two, the bottom two
 const BATTLES: [[usize; 2]; 2] = [[0, 3], [2, 1]];
 /// Which team's spawn each team heads for, one row per task
@@ -148,6 +142,7 @@ impl TestWorld {
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
         let count = config.units_per_team;
+        game.building_unit_cap = 2 * count.max(0) as u32;
         let width = count.isqrt().max(1);
         let height = count / width;
         let block_center = SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2);
@@ -163,11 +158,8 @@ impl TestWorld {
         });
 
         // behind each starting block, towards the side of the map
-        let producer = BuildingKind::Producer {
-            cost: UNIT_COST,
-            build_ticks: UNIT_BUILD_TICKS,
-            unit_cap: 2 * count.max(0) as u32,
-        };
+        let gatherer = BuildingType::Gatherer.kind(game.building_unit_cap);
+        let producer = BuildingType::Producer.kind(game.building_unit_cap);
         let margin = SimScalar::strict_from_num(24);
         for (team, spawn) in teams.into_iter().zip(spawns) {
             let x = if spawn.x < border.x / s!(2) {
@@ -175,7 +167,7 @@ impl TestWorld {
             } else {
                 (spawn.x + block_center.x + margin).min(border.x - margin)
             };
-            for (dy, kind) in [(-margin, GATHERER), (margin, producer)] {
+            for (dy, kind) in [(-margin, gatherer), (margin, producer)] {
                 // left out if a wall is in the way
                 game.place_building(team, SimVec2::new(x, spawn.y + dy), kind);
             }

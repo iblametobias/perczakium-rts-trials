@@ -172,6 +172,11 @@ impl Game {
             projectile.hash_state(&mut hash);
         }
 
+        // The default keeps older building-free replay hashes unchanged.
+        if self.building_unit_cap != 800 {
+            self.building_unit_cap.hash(&mut hash);
+        }
+
         // skipped without buildings, so their replays keep their hashes
         if !self.buildings.is_empty() {
             (self.buildings.len() as u64).hash(&mut hash);
@@ -259,6 +264,15 @@ impl super::Command {
             Self::ClearTeamTask { team } => {
                 3u8.hash(hash);
                 team.to_bits().get().hash(hash);
+            }
+            Self::PlaceBuilding { team, center, kind } => {
+                5u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                hash_vec2(*center, hash);
+                match kind {
+                    super::BuildingType::Gatherer => 0u8.hash(hash),
+                    super::BuildingType::Producer => 1u8.hash(hash),
+                }
             }
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);

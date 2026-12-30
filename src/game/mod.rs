@@ -26,7 +26,7 @@ use flow::FlowBatch;
 use orders::Order;
 use physics::GRID_CELL_SIZE;
 
-pub use building::{Building, BuildingKind};
+pub use building::{Building, BuildingKind, BuildingType};
 pub use combat::{Attack, Health, Projectile, Ranged, Weapons};
 pub use command::{Command, CommandTickError};
 pub use flow::{APPLY_DELAY, CrowdParams};
@@ -43,6 +43,8 @@ pub struct Game {
     pub map: Map,
     /// Change only before the first tick
     pub crowd: CrowdParams,
+    /// Producer population cap, configured before the first tick.
+    pub building_unit_cap: u32,
     orders: BTreeMap<OrderId, Order>,
     next_order: OrderId,
     flows: HashMap<OrderId, FlowField>,
@@ -82,6 +84,7 @@ impl Game {
             map_border,
             map: Map::new(map_border),
             crowd: CrowdParams::default(),
+            building_unit_cap: 800,
             orders: BTreeMap::new(),
             next_order: 0,
             flows: HashMap::new(),

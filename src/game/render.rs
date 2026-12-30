@@ -13,7 +13,7 @@ use crate::{
     presentation::to_screen,
 };
 
-use super::{Building, BuildingKind, Collider, Game, Health, Position, PreviousPosition, TeamMember};
+use super::{Building, BuildingKind, BuildingType, Collider, Game, Health, Position, PreviousPosition, TeamMember};
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
 const SELECTION_COLOR: color::Color = color::GREEN;
@@ -27,6 +27,25 @@ impl Renderer {
     pub fn set_team_color(&mut self, team: hecs::Entity, color: color::Color) {
         self.colors.insert(team, color);
     }
+    pub fn placement_preview(
+        &self,
+        game: &Game,
+        camera: &Camera,
+        center: crate::sim_math::SimVec2,
+        kind: BuildingType,
+    ) {
+        let p = camera.to_screen_position(to_screen(game.building_min(center)));
+        let size = Building::size().to_num::<f32>() * camera.zoom;
+        let c = if game.can_place_building(center) { color::GREEN } else { color::RED };
+        shapes::draw_rectangle(p.x, p.y, size, size, color::Color::new(c.r, c.g, c.b, 0.35));
+        shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, c);
+        let mid = p + Vec2::splat(size / 2.0);
+        match kind {
+            BuildingType::Gatherer => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
+            BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, size / 4.0, c),
+        }
+    }
+
     pub fn render(
         &mut self,
         game: &Game,
