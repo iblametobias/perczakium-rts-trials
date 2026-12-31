@@ -529,6 +529,32 @@ impl Game {
             }
         }
 
+        // Towers are fixed defenses. Fire directly at the nearest visible
+        // hostile unit from the edge of the footprint (no projectile in own wall).
+        for b in self.building_sites() {
+            if !matches!(b.kind, super::BuildingKind::Tower) || b.construction != 0 || eliminated.contains(&b.team) { continue; }
+            let (grid, map) = (&self.combat_state.target_grid, &self.map);
+            let cd = self.entities.query_one_mut::<&mut super::building::TowerCooldown>(b.id).unwrap();
+            cd.0 = cd.0.saturating_sub(1);
+            if cd.0 != 0 { continue; }
+            let center = (b.min + b.max()) / s!(2);
+            let max = b.max();
+            let mut best = None;
+            grid.for_each_near(center, s!(80) + b.size + max_radius, |other| {
+                if other.team == b.team || eliminated.contains(&other.team) { return; }
+                let edge = other.position.clamp(b.min, max);
+                let delta = other.position - edge;
+                let d2 = delta.length_squared();
+                let reach = s!(80) + other.radius;
+                if d2 > reach * reach || best.is_some_and(|candidate| candidate <= (d2, other.entity)) { return; }
+                let from = edge + delta.normalize_or_zero() * s!(0.1);
+                if map.can_see(from, other.position) { best = Some((d2, other.entity)); }
+            });
+            if let Some((_, target)) = best {
+                cd.0 = 20;
+                hits.push(Hit { target, damage: s!(18) });
+            }
+        }
         self.move_projectiles(max_radius, &buildings, &mut hits);
         self.apply_hits(hits);
     }

@@ -5,6 +5,55 @@ use super::OrderId;
 
 pub struct Unit;
 
+/// Stable unit identity, independent of weapons and research.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum UnitKind { Infantry, Cannon, Worker, Scout, Heavy, Ranged }
+
+impl UnitKind {
+    pub const ALL: [Self; 6] = [Self::Infantry, Self::Cannon, Self::Worker, Self::Scout, Self::Heavy, Self::Ranged];
+    pub fn name(self) -> &'static str { match self {
+        Self::Infantry => "Infantry", Self::Cannon => "Cannon", Self::Worker => "Worker",
+        Self::Scout => "Scout", Self::Heavy => "Heavy", Self::Ranged => "Ranged",
+    } }
+    pub fn radius(self) -> SimScalar { match self {
+        Self::Cannon => crate::s!(1.6) * crate::s!(2), Self::Scout => crate::s!(1.2),
+        Self::Heavy => crate::s!(2.4), _ => crate::s!(1.6),
+    } }
+    pub fn speed(self) -> SimScalar { match self {
+        Self::Cannon => crate::s!(10), Self::Scout => crate::s!(32),
+        Self::Heavy => crate::s!(14), Self::Ranged => crate::s!(18), _ => crate::s!(20),
+    } }
+    pub fn health(self) -> SimScalar { match self {
+        Self::Scout => crate::s!(55), Self::Heavy => crate::s!(220),
+        Self::Ranged => crate::s!(75), _ => crate::s!(100),
+    } }
+    pub fn mass(self) -> SimScalar { match self {
+        Self::Cannon => crate::s!(4), Self::Heavy => crate::s!(3),
+        Self::Scout => crate::s!(0.65), _ => crate::s!(1),
+    } }
+    pub fn weapons(self) -> super::Weapons {
+        use super::{Attack, Ranged, Weapons};
+        use crate::s;
+        let melee = |damage, reload| Attack { damage, reload, min_range: s!(0), range: s!(1) };
+        match self {
+            Self::Infantry => crate::example::TEST_UNIT_WEAPONS,
+            Self::Cannon => crate::example::CANNON_WEAPONS,
+            Self::Worker => Weapons::default(),
+            Self::Scout => Weapons::new(Some(melee(s!(4), 12)), None),
+            Self::Heavy => Weapons::new(Some(melee(s!(15), 14)), None),
+            Self::Ranged => Weapons::new(None, Some(Ranged {
+                attack: Attack { damage: s!(12), reload: 24, min_range: s!(2), range: s!(64) },
+                speed: s!(120), radius: s!(0.4), ttl: 16,
+            })),
+        }
+    }
+    pub(super) fn rank(self) -> u8 { match self {
+        Self::Heavy => 0, Self::Infantry => 1, Self::Scout => 2,
+        Self::Ranged => 3, Self::Cannon => 4, Self::Worker => 5,
+    } }
+}
+
 #[derive(hecs::Bundle)]
 pub struct KineticBody {
     pub c_position: Position,
@@ -28,6 +77,8 @@ pub struct Tasks {
     /// Automatic economy routing is independent of military order IDs.
     pub(super) economy: Option<super::economy_flow::EconomicFlowKey>,
     pub(super) engaged: bool,
+    pub(super) hold: Option<SimVec2>,
+    pub(super) patrol: bool,
     pub(super) queue: VecDeque<OrderId>,
     /// The order being steered by. Lags behind while a new field is built
     pub(super) following: Option<OrderId>,

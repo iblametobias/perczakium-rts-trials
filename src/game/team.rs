@@ -36,7 +36,7 @@ impl Game {
     pub fn winner(&self) -> Option<hecs::Entity> { self.match_status().1 }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {
-        self.entities.spawn((Team, Resources(0)))
+        self.entities.spawn((Team, Resources(0), super::Upgrades::default()))
     }
 
     /// Scenario initialization only.

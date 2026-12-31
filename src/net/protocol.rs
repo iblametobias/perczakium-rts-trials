@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0009;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000a;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -172,6 +172,9 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
         Command::DeleteBuildings { team, buildings } => {
             out.push(11); put_u64(out, team.to_bits().get()); put_entities(out, buildings);
         }
+        Command::HoldPosition { units } => { out.push(12); put_entities(out, units); }
+        Command::Patrol { units, destination } => { out.push(13); put_entities(out, units); put_vec2(out, *destination); }
+        Command::CancelBuildingTasks { team, buildings, count } => { out.push(14); put_u64(out, team.to_bits().get()); put_entities(out, buildings); out.push(*count); }
         Command::ClearOrders { units } => {
             out.push(1);
             put_entities(out, units);
@@ -206,6 +209,7 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
                 BuildingType::Warehouse => 0,
                 BuildingType::Producer => 1,
                 BuildingType::Headquarters => 2,
+                BuildingType::Tower => 3,
             });
         }
         Command::SetTile { position, tile } => {
@@ -278,6 +282,9 @@ impl Reader<'_> {
             },
             10 => Command::Rally { team: self.entity()?, buildings: self.entities()?, destination: self.vec2()? },
             11 => Command::DeleteBuildings { team: self.entity()?, buildings: self.entities()? },
+            12 => Command::HoldPosition { units: self.entities()? },
+            13 => Command::Patrol { units: self.entities()?, destination: self.vec2()? },
+            14 => Command::CancelBuildingTasks { team: self.entity()?, buildings: self.entities()?, count: self.u8()? },
             1 => Command::ClearOrders {
                 units: self.entities()?,
             },
@@ -291,7 +298,7 @@ impl Reader<'_> {
             7 => {
                 let team = self.entity()?;
                 let buildings = self.entities()?;
-                let task = match self.u8()? { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, 2 => BuildingTask::MakeWorker, 3 => BuildingTask::UpgradeSpeed, 4 => BuildingTask::UnlockCannon, _ => return None };
+                let task = BuildingTask::from_code(self.u8()?)?;
                 let count = self.u8()?;
                 if !(1..=10).contains(&count) { return None; }
                 Command::QueueBuildingTasks { team, buildings, task, count }
@@ -299,7 +306,7 @@ impl Reader<'_> {
             6 => Command::QueueBuildingTask {
                 team: self.entity()?,
                 building: self.entity()?,
-                task: match self.u8()? { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, 2 => BuildingTask::MakeWorker, 3 => BuildingTask::UpgradeSpeed, 4 => BuildingTask::UnlockCannon, _ => return None },
+                task: BuildingTask::from_code(self.u8()?)?,
             },
             5 => Command::PlaceBuilding {
                 team: self.entity()?,
@@ -308,6 +315,7 @@ impl Reader<'_> {
                     0 => BuildingType::Warehouse,
                     1 => BuildingType::Producer,
                     2 => BuildingType::Headquarters,
+                    3 => BuildingType::Tower,
                     _ => return None,
                 },
             },
@@ -415,6 +423,13 @@ mod gameplay3_tests {
             Command::Rally { team, buildings:vec![team,team], destination },
             Command::DeleteBuildings { team, buildings:vec![team] },
             Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeCannon, count:10 },
+            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeScout, count:1 },
+            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeHeavy, count:1 },
+            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeRanged, count:1 },
+            Command::CancelBuildingTasks { team, buildings:vec![team], count:10 },
+            Command::HoldPosition { units:vec![team] },
+            Command::Patrol { units:vec![team], destination },
+            Command::PlaceBuilding { team, center:destination, kind:BuildingType::Tower },
         ];
         for command in commands {
             let bytes = ClientMessage::Command(command).encode();

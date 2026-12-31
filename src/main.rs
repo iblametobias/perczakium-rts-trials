@@ -12,14 +12,14 @@ use perczakium_rts_trials::{
     update_manager::UpdateManager,
 };
 
-const USAGE: &str = "usage: [--host [players] | --join address[:port]]";
+const USAGE: &str = "usage: [--sandbox | --host [players] | --join address[:port]]";
 
 /// `--host` also returns the server, which stops when dropped
 fn connect() -> Result<(Option<Server>, Option<Client>), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => Ok((None, None)),
+        [] | ["--sandbox"] => Ok((None, None)),
         ["--host", rest @ ..] if rest.len() <= 1 => {
             let players = rest.first().map_or(Ok(2), |n| n.parse()).ok();
             let players = players
@@ -92,6 +92,7 @@ async fn main() {
         }
     }
     let mut net_error = None;
+    let sandbox = std::env::args().any(|a| a == "--sandbox");
 
     let mut scene = TestWorld::with_players(config, players, seed);
     let map_border = to_screen(scene.border);
@@ -159,7 +160,7 @@ async fn main() {
             net_error = net.as_mut().and_then(|client| client.poll().err());
         }
 
-        if player.is_none() && input::is_key_pressed(input::KeyCode::F1) {
+        if sandbox && input::is_key_pressed(input::KeyCode::F1) {
             scene.cycle_tasks();
         }
 
@@ -172,7 +173,7 @@ async fn main() {
         let over_unit_ui = placement.is_none() && selection.units.len() == 1 && unit_panel.contains(mouse);
         let over_build_ui = currently_selected.is_some() && (over_task_ui || over_unit_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
         if currently_selected.is_some() && !cancel {
-            for (key, kind) in [(input::KeyCode::G, BuildingType::Warehouse), (input::KeyCode::P, BuildingType::Producer)] {
+            for (key, kind) in [(input::KeyCode::G, BuildingType::Warehouse), (input::KeyCode::P, BuildingType::Producer), (input::KeyCode::T, BuildingType::Tower)] {
                 if input::is_key_pressed(key) {
                     placement = Some(kind);
                     selection.cancel_drag();
@@ -226,7 +227,7 @@ async fn main() {
             (input::KeyCode::B, Tile::Wall),
             (input::KeyCode::V, Tile::Open),
         ] {
-            if placement.is_none() && !over_build_ui && input::is_key_down(key) {
+            if sandbox && placement.is_none() && !over_build_ui && input::is_key_down(key) {
                 let position = to_sim(camera.to_world_position(input::mouse_position().into()));
                 issue(
                     &mut net,
@@ -270,7 +271,9 @@ async fn main() {
                 }
             } else if over_task_ui && input::is_mouse_button_pressed(input::MouseButton::Left) {
                 let buildings: Vec<_> = selection.buildings.iter().copied().collect();
-                if let Some(task) = task_buttons.iter().find(|(r,_)| r.contains(mouse)).and_then(|(_,t)| *t)
+                if task_buttons.last().is_some_and(|(r,_)| r.contains(mouse)) {
+                    issue(&mut net, &mut scene.game, Command::CancelBuildingTasks { team, buildings, count: if ctrl { 10 } else { 1 } });
+                } else if let Some(task) = task_buttons.iter().find(|(r,_)| r.contains(mouse)).and_then(|(_,t)| *t)
                     && buildings.iter().any(|&id| scene.game.can_queue_task(team, id, task)) {
                     issue(&mut net, &mut scene.game, Command::QueueBuildingTasks {
                         team, buildings, task, count: if ctrl { 10 } else { 1 },
@@ -307,7 +310,9 @@ async fn main() {
                     let units = selection.recipients(&mut scene.game, team);
                     let destination = to_sim(world);
                     if !units.is_empty() {
-                        let command = if attack_mode {
+                        let command = if input::is_key_down(input::KeyCode::R) {
+                            Command::Patrol { units, destination }
+                        } else if attack_mode {
                             Command::AttackMove { units, destination, append: shift }
                         } else if let Some(target) = scene.game.attack_target_at(team, destination, perczakium_rts_trials::presentation::to_sim_scalar(6.0 / camera.zoom)) {
                             Command::AttackTarget { units, target, append: shift }
@@ -317,6 +322,10 @@ async fn main() {
                         issue(&mut net, &mut scene.game, Command::Rally { team, buildings: selection.buildings.iter().copied().collect(), destination });
                     }
                     attack_mode = false;
+                }
+                if input::is_key_pressed(input::KeyCode::H) {
+                    let units = selection.recipients(&mut scene.game, team);
+                    if !units.is_empty() { issue(&mut net, &mut scene.game, Command::HoldPosition { units }); }
                 }
                 if input::is_key_pressed(input::KeyCode::E) {
                     let units = selection.recipients(&mut scene.game, team);
@@ -377,14 +386,17 @@ async fn main() {
                     text::draw_text(&format!("Queue: {queued} | Build: {work}"), r.x, r.y - 8.0, 15.0, colors::WHITE);
                     if !names.is_empty() { text::draw_text(&names, r.x, r.y - 25.0, 14.0, colors::WHITE); }
                     for (rect, task) in task_buttons {
-                        let affordable = task.is_some_and(|t| buildings.iter().any(|b| scene.game.can_queue_task(b.team,b.id,t)));
+                        let affordable = task.map_or(queued != 0, |t| buildings.iter().any(|b| scene.game.can_queue_task(b.team,b.id,t)));
                         let label = match task {
-                            Some(BuildingTask::MakeUnit) => "Unit 20",
+                            Some(BuildingTask::MakeUnit) => "Infantry 20",
+                            Some(BuildingTask::MakeScout) => "Scout 25",
+                            Some(BuildingTask::MakeHeavy) => "Heavy 55",
+                            Some(BuildingTask::MakeRanged) => "Ranged 40",
                             Some(BuildingTask::MakeCannon) => "Cannon 600",
                             Some(BuildingTask::MakeWorker) => "Worker 30",
                             Some(BuildingTask::UpgradeSpeed) => "Speed 180",
                             Some(BuildingTask::UnlockCannon) => "Unlock 250",
-                            None => "",
+                            None => "Cancel",
                         };
                         shapes::draw_rectangle(rect.x,rect.y,rect.w,rect.h,colors::DARKGRAY);
                         shapes::draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,colors::GRAY);
@@ -425,16 +437,16 @@ fn build_buttons(display: Vec2) -> [(Rect, Option<BuildingType>); 9] {
     std::array::from_fn(|i| {
         let x = display.x - (3 - i % 3) as f32 * w;
         let y = display.y - (3 - i / 3) as f32 * h;
-        (Rect::new(x,y,w-2.0,h-2.0), match i { 0 => Some(BuildingType::Warehouse), 1 => Some(BuildingType::Producer), _ => None })
+        (Rect::new(x,y,w-2.0,h-2.0), match i { 0 => Some(BuildingType::Warehouse), 1 => Some(BuildingType::Producer), 2 => Some(BuildingType::Tower), _ => None })
     })
 }
 
-fn production_buttons(buttons: &[(Rect, Option<BuildingType>); 9]) -> [(Rect, Option<BuildingTask>); 6] {
+fn production_buttons(buttons: &[(Rect, Option<BuildingType>); 9]) -> [(Rect, Option<BuildingTask>); 9] {
     let first = buttons[0].0;
     let (w,h) = (first.w+2.0,first.h+2.0);
     std::array::from_fn(|i| (
-        Rect::new(first.x - (3-i%3) as f32*w, first.y+(1+i/3) as f32*h,w-2.0,h-2.0),
-        [Some(BuildingTask::MakeUnit),Some(BuildingTask::MakeCannon),Some(BuildingTask::MakeWorker),Some(BuildingTask::UpgradeSpeed),Some(BuildingTask::UnlockCannon),None][i]
+        Rect::new(first.x - (3-i%3) as f32*w, first.y+(i/3) as f32*h,w-2.0,h-2.0),
+        [Some(BuildingTask::MakeUnit),Some(BuildingTask::MakeScout),Some(BuildingTask::MakeHeavy),Some(BuildingTask::MakeRanged),Some(BuildingTask::MakeCannon),Some(BuildingTask::MakeWorker),Some(BuildingTask::UpgradeSpeed),Some(BuildingTask::UnlockCannon),None][i]
     ))
 }
 
@@ -448,6 +460,7 @@ fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Optio
             Some(BuildingType::Warehouse) => "Store 80 (G)",
             Some(BuildingType::Producer) => "Prod. 120 (P)",
             Some(BuildingType::Headquarters) => "Headquarters",
+            Some(BuildingType::Tower) => "Tower 150 (T)",
             None => "",
         };
         text::draw_text(label, r.x + 5.0, r.y + r.h / 2.0 + 4.0, (r.w / 8.0).min(15.0), colors::WHITE);
@@ -466,7 +479,7 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
     let Ok(hp) = game.entities.get::<&Health>(unit) else { return };
     let weapons = game.entities.get::<&Weapons>(unit).ok();
     shapes::draw_rectangle(rect.x, rect.y, rect.w, rect.h, colors::DARKGRAY);
-    let unit_name = if game.entities.satisfies::<&perczakium_rts_trials::game::Worker>(unit) { "Worker" } else if weapons.as_ref().is_some_and(|w| w.splash) { "Cannon" } else { "Unit" };
+    let unit_name = game.unit_kind(unit).name();
     let hp_text = format!("{unit_name} | HP {:.0}/{:.0}", hp.current.to_num::<f32>(), hp.max.to_num::<f32>());
     let fraction = (hp.current.to_num::<f32>() / hp.max.to_num::<f32>()).clamp(0.0, 1.0);
     let x = rect.x + 8.0;

@@ -14,7 +14,7 @@ use crate::{
 // Precomputed decimal constant, quantized directly to Q48.16.
 const TEST_UNIT_MASS: Mass = Mass(s!(1));
 pub const TEST_UNIT_SPEED: SimScalar = s!(20);
-const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
+pub(crate) const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
 pub(crate) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
 
 pub const TEST_UNIT_HEALTH: Health = Health::full(s!(100));
@@ -47,6 +47,7 @@ pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityB
     let mut builder = hecs::EntityBuilder::new();
     builder
         .add(Unit)
+        .add(crate::game::UnitKind::Infantry)
         .add_bundle(KineticBody {
             c_position: Position(pos),
             p_position: PreviousPosition(pos),

@@ -94,6 +94,7 @@ impl Game {
         for id in teams {
             id.to_bits().get().hash(&mut hash);
             self.resources(id).hash(&mut hash);
+            if let Ok(u) = self.entities.get::<&super::Upgrades>(id) { u.speed.hash(&mut hash); u.cannon.hash(&mut hash); }
             self.entities.satisfies::<&super::Participant>(id).hash(&mut hash);
             self.entities.satisfies::<&super::Eliminated>(id).hash(&mut hash);
         }
@@ -146,7 +147,11 @@ impl Game {
             collider.radius.to_bits().hash(&mut hash);
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
+            (self.unit_kind(entity) as u8).hash(&mut hash);
             tasks.engaged.hash(&mut hash);
+            tasks.patrol.hash(&mut hash);
+            tasks.hold.is_some().hash(&mut hash);
+            if let Some(p) = tasks.hold { hash_vec2(p, &mut hash); }
             match tasks.following {
                 Some(id) => {
                     1u8.hash(&mut hash);
@@ -194,6 +199,8 @@ impl Game {
             hash_vec2(order.forward, &mut hash);
             hash_vec2(order.anchor, &mut hash);
             order.seek_radius.to_bits().hash(&mut hash);
+            order.pace.to_bits().hash(&mut hash);
+            order.clearance.to_bits().hash(&mut hash);
         }
         self.navigation.repath_cursor.hash(&mut hash);
         (self.navigation.pending.len() as u64).hash(&mut hash);
@@ -261,6 +268,9 @@ impl super::Command {
             Self::DeleteBuildings { team, buildings } => {
                 11u8.hash(hash); team.to_bits().get().hash(hash); buildings.hash(hash);
             }
+            Self::HoldPosition { units } => { 12u8.hash(hash); units.hash(hash); }
+            Self::Patrol { units, destination } => { 13u8.hash(hash); units.hash(hash); hash_vec2(*destination, hash); }
+            Self::CancelBuildingTasks { team, buildings, count } => { 14u8.hash(hash); team.hash(hash); buildings.hash(hash); count.hash(hash); }
             Self::ClearOrders { units } => {
                 1u8.hash(hash);
                 (units.len() as u64).hash(hash);
@@ -285,6 +295,7 @@ impl super::Command {
                     super::BuildingType::Warehouse => 0u8.hash(hash),
                     super::BuildingType::Producer => 1u8.hash(hash),
                     super::BuildingType::Headquarters => 2u8.hash(hash),
+                    super::BuildingType::Tower => 3u8.hash(hash),
                 }
             }
             Self::QueueBuildingTasks { team, buildings, task, count } => {

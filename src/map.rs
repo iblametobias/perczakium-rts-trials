@@ -288,6 +288,11 @@ impl FlowField {
 
     /// Like `new`, with non-default crowd costs
     pub fn with_crowd(map: &Map, goal: SimVec2, load: &[u32], crowd: &CrowdParams) -> Self {
+        Self::with_crowd_clearance(map, goal, load, crowd, s!(0))
+    }
+
+    /// Larger units retain safe clearances when pulling shortcuts.
+    pub(crate) fn with_crowd_clearance(map: &Map, goal: SimVec2, load: &[u32], crowd: &CrowdParams, radius: SimScalar) -> Self {
         assert!(goal.in_world_range(), "goal outside supported world range");
         let count = map.tiles.get_tile_count();
         assert_eq!(load.len(), count);
@@ -337,7 +342,8 @@ impl FlowField {
                     // two parallel rays, so units do not get steered into corners
                     let side = (target - center).normalize_or_zero().perp() * (TILE_SIZE * s!(0.4));
 
-                    map.clear_line(center + side, target, &penalty, budget)
+                    (radius <= s!(1.6) || map.can_pass(center, target, radius))
+                        && map.clear_line(center + side, target, &penalty, budget)
                         && map.clear_line(center - side, target, &penalty, budget)
                 });
 

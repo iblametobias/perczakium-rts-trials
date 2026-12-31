@@ -122,6 +122,12 @@ impl Game {
                     let post = tasks.active_post();
                     let task = match post {
                         _ if tasks.engaged => SimVec2::ZERO,
+                        _ if tasks.hold.is_some() => {
+                            let target = tasks.hold.unwrap();
+                            if pos.0.distance_squared(target) <= s!(0.25) { SimVec2::ZERO }
+                            else if map.can_pass(pos.0, target, col.radius) { ((target - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1)) }
+                            else { SimVec2::ZERO }
+                        },
                         _ if tasks.economy.is_some() => economic.steer(tasks.economy.unwrap(), map, pos.0, col.radius, deposits, world),
                         Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Seek => {
@@ -193,7 +199,9 @@ impl Game {
                         continue;
                     }
 
-                    let task = task
+                    let speed = div(thrust.0, drag.0);
+                    let pace = tasks.following.and_then(|id| orders.get(&id)).map_or(speed, |o| o.pace.min(speed));
+                    let task = task * div(pace, speed)
                         / s!(1.0).strict_add(
                             BLOCKED_BACKOFF.strict_mul(SimScalar::strict_from_num(blockers)),
                         );

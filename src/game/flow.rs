@@ -61,7 +61,12 @@ impl CrowdParams {
     /// Crowd weight of one unit, in `1 / LOAD_SCALE` units. `direction` is where the
     /// routed group wants to go from the unit's position, of length 0 or 1. It is
     /// None for a unit of that group, which is judged by its speed alone
+    #[cfg(test)]
     fn weight(&self, direction: Option<SimVec2>, velocity: SimVec2) -> u32 {
+        self.weight_at_speed(direction, velocity, TEST_UNIT_SPEED)
+    }
+
+    fn weight_at_speed(&self, direction: Option<SimVec2>, velocity: SimVec2, reference_speed: SimScalar) -> u32 {
         if !self.directional {
             let stuck = velocity.length_squared() < s!(25.0);
             return if stuck { 3 * LOAD_SCALE } else { LOAD_SCALE };
@@ -72,7 +77,7 @@ impl CrowdParams {
             Some(direction) => direction.dot(velocity),
             None => velocity.length(),
         };
-        let along = div(forward, TEST_UNIT_SPEED).clamp(s!(-1), s!(1));
+        let along = div(forward, reference_speed).clamp(s!(-1), s!(1));
         let slow = s!(1).strict_sub(along.max(s!(0)));
         let against = (-along).max(s!(0));
         let slowness = (0..self.gamma).fold(s!(1), |v, _| v.strict_mul(slow));
@@ -108,6 +113,7 @@ struct FlowJob {
     destination: SimVec2,
     load: Vec<u32>,
     crowd: CrowdParams,
+    clearance: SimScalar,
 }
 
 pub(super) struct FlowBatch {
@@ -222,7 +228,9 @@ impl Game {
         let jobs: Vec<_> = ids
             .into_iter()
             .map(|id| {
-                let destination = self.navigation.orders[&id].destination;
+                let order = &self.navigation.orders[&id];
+                let destination = if order.clearance > s!(1.6) { order.anchor } else { order.destination };
+                let clearance = order.clearance;
 
                 FlowJob {
                     order: id,
@@ -230,6 +238,7 @@ impl Game {
                     destination,
                     load: self.crowd_load(id, destination),
                     crowd: self.crowd,
+                    clearance,
                 }
             })
             .collect();
@@ -241,6 +250,7 @@ impl Game {
         for job in &jobs {
             job.order.hash(&mut hash);
             hash_vec2(job.destination, &mut hash);
+            job.clearance.to_bits().hash(&mut hash);
             (job.load.len() as u64).hash(&mut hash);
             for v in &job.load {
                 v.hash(&mut hash);
@@ -255,7 +265,7 @@ impl Game {
                 .map(|job| {
                     (
                         job.order,
-                        FlowField::with_crowd(&job.map, job.destination, &job.load, &job.crowd),
+                        FlowField::with_crowd_clearance(&job.map, job.destination, &job.load, &job.crowd, job.clearance),
                     )
                 })
                 .collect();
@@ -279,7 +289,8 @@ impl Game {
         let flow = self.navigation.flows.get(&order);
         let crowd = self.crowd;
 
-        for (pos, vel, tasks) in self.entities.query_mut::<(&Position, &Velocity, &Tasks)>() {
+        let reference_speed = self.navigation.orders.get(&order).map_or(TEST_UNIT_SPEED, |o| TEST_UNIT_SPEED.max(o.pace));
+        for (pos, vel, col, tasks) in self.entities.query_mut::<(&Position, &Velocity, &super::Collider, &Tasks)>() {
             if tasks.queue.contains(&order)
                 && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS
             {
@@ -293,8 +304,11 @@ impl Game {
                         .unwrap_or_else(|| (destination - pos.0).normalize_or_zero())
                 });
 
+                let relative_radius = div(col.radius, crate::example::TEST_UNIT_COLLIDER.radius);
+                let weight = (SimScalar::strict_from_num(crowd.weight_at_speed(direction, vel.0, reference_speed))
+                    * relative_radius * relative_radius).round().to_num::<u32>();
                 load[i] = load[i]
-                    .checked_add(crowd.weight(direction, vel.0))
+                    .checked_add(weight)
                     .expect("crowd load overflow");
             }
         }

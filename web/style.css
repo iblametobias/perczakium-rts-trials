@@ -121,6 +121,7 @@ body.touch #build-panel kbd { display: none; }
 #make-unit { text-align: left; background: #24465b; border-color: #477c9b; }
 #task-status { color: #fca5a5; }
 #task-status:empty { display: none; }
+[data-sandbox][hidden] { display: none !important; }
 #task-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
 #make-cannon[hidden] { display: none; }
 #make-ten[hidden] { display: none; }

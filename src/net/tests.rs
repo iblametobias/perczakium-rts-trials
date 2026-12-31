@@ -134,3 +134,20 @@ fn seeded_two_player_match_starts_with_only_two_bases() {
         assert_eq!(world.game.buildings().len(), 5);
     }
 }
+
+#[test]
+fn new_commands_respect_ownership_and_debug_is_disabled() {
+    use crate::game::{Game, TeamMember};
+    let mut g = Game::new(SimVec2::from_ints(320,320));
+    let team = g.spawn_team(); let other = g.spawn_team();
+    let own = g.spawn_unit(SimVec2::from_ints(20,20),TeamMember(team));
+    let foreign = g.spawn_unit(SimVec2::from_ints(40,40),TeamMember(other));
+    let destination = SimVec2::from_ints(80,80);
+    let restricted = super::client::restrict(&g,team,Command::Patrol { units:vec![foreign,own], destination });
+    assert!(matches!(restricted,Some(Command::Patrol { units, .. }) if units==vec![own]));
+    let restricted = super::client::restrict(&g,team,Command::HoldPosition { units:vec![own,foreign] });
+    assert!(matches!(restricted,Some(Command::HoldPosition { units }) if units==vec![own]));
+    assert!(super::client::restrict(&g,team,Command::CancelBuildingTasks { team:other, buildings:vec![], count:1 }).is_none());
+    assert!(super::client::restrict(&g,team,Command::SetTile { position:destination,tile:crate::map::Tile::Wall }).is_none());
+    assert!(super::client::restrict(&g,team,Command::SetTeamTask { team,destination }).is_none());
+}

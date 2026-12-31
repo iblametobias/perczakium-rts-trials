@@ -140,18 +140,18 @@ pub(super) fn ranks(
 /// it. Ties go by entity. Units left without a slot are the rearmost ones
 pub(super) fn assign(
     ranks: &[Vec<SimVec2>],
-    mut units: Vec<(hecs::Entity, SimVec2)>,
+    mut units: Vec<(hecs::Entity, SimVec2, u8)>,
     forward: SimVec2,
 ) -> Vec<(hecs::Entity, SimVec2)> {
     let side = forward.perp();
-    units.sort_unstable_by_key(|&(unit, p)| (Reverse(p.dot(forward)), unit));
+    units.sort_unstable_by_key(|&(unit, p, role)| (role, Reverse(p.dot(forward)), unit));
 
     let mut posts = Vec::with_capacity(units.len());
     let mut rest = units.as_mut_slice();
     for rank in ranks {
         let (row, behind) = rest.split_at_mut(rank.len().min(rest.len()));
-        row.sort_unstable_by_key(|&(unit, p)| (p.dot(side), unit));
-        posts.extend(row.iter().zip(rank).map(|(&(unit, _), &slot)| (unit, slot)));
+        row.sort_unstable_by_key(|&(unit, p, _)| (p.dot(side), unit));
+        posts.extend(row.iter().zip(rank).map(|(&(unit, _, _), &slot)| (unit, slot)));
         rest = behind;
     }
 

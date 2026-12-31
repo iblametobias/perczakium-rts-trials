@@ -1,7 +1,7 @@
 //! Finite deposits, deterministic worker jobs and construction.
 use std::hash::{Hash, Hasher};
 use crate::{map::TILE_SIZE, s, sim_math::*};
-use super::{Building, BuildingKind, Construction, Footprint, Game, Position, Resources, TeamMember, Weapons, Tasks, building::BuildingSite, economy_flow::EconomicFlowKey};
+use super::{Building, BuildingKind, Construction, Footprint, Game, Position, Resources, TeamMember, Tasks, building::BuildingSite, economy_flow::EconomicFlowKey};
 use hecs::Entity;
 
 pub const LOAD: u32 = 20;
@@ -30,9 +30,7 @@ impl Game {
     pub fn deposits(&self) -> &[ResourceDeposit] { &self.economy_state.deposits }
 
     pub fn spawn_worker(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
-        let id = self.spawn_unit(pos, team);
-        self.entities.insert(id, (Worker::default(), Weapons::new(None, None))).unwrap();
-        id
+        self.spawn_typed_unit(pos, team, super::UnitKind::Worker)
     }
 
     pub(crate) fn generate_deposits(&mut self, seed: u64, spawns: &[SimVec2]) {
@@ -122,7 +120,7 @@ impl Game {
             if self.is_eliminated(team) { continue; }
             if w.manual {
                 let tasks = self.entities.get::<&super::Tasks>(id).unwrap();
-                if !tasks.queue.is_empty() && !tasks.active_post().is_some_and(|p| p.phase == super::units::PostPhase::Hold) { continue; }
+                if tasks.hold.is_some() || (!tasks.queue.is_empty() && !tasks.active_post().is_some_and(|p| p.phase == super::units::PostPhase::Hold)) { continue; }
                 w.manual = false;
             }
             if !self.job_valid(w.job) {

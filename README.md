@@ -8,7 +8,7 @@
 | Double-click a friendly unit or building | Select all friendly entities of the same type visible on screen |
 | Arrows / screen edges / middle-drag | Pan camera |
 | Mouse wheel | Zoom around cursor |
-| Click Make unit or Make cannon / Ctrl + click | Queue 1 / up to 10 units across selected producers |
+| Click a production task / Ctrl + click | Queue 1 / up to 10 units across selected producers |
 | `Shift` + select | Add to the selection |
 | `Ctrl` + select | Remove from the selection |
 | `Right Click` | Move units, attack clicked enemy, or set selected producers’ rally point |
@@ -16,11 +16,14 @@
 | `Delete` | Delete selected owned buildings (deleting HQ forfeits the match) |
 | `Shift` + `Right Click` | Queue the order after the current ones |
 | `E` | Clear the queue and stop |
-| `F1` | Cycle team targets |
+| `H` | Hold current position (workers suspend work) |
+| Hold `R` + right click | Attack-patrol between the starting centroid and destination |
+| Cancel queue / Ctrl + click | Cancel last 1 / up to 10 tasks per selected building and refund their cost |
+| `F1` | Cycle team targets (sandbox only) |
 | `F3` | Toggle debug stats |
-| `B` (hold) | Build walls under the cursor |
-| `V` (hold) | Erase walls under the cursor |
-| `G` / `P` | Choose Warehouse / Producer (also in the building palette) |
+| `B` (hold) | Build walls under the cursor (sandbox only) |
+| `V` (hold) | Erase walls under the cursor (sandbox only) |
+| `G` / `P` / `T` | Choose Warehouse / Producer / Tower (also in the building palette) |
 | Left click in placement mode | Place the selected building |
 | Right click / Escape in placement mode | Cancel placement |
 | `Escape`/`Quit` | Exit and print profiler statistics |
@@ -43,21 +46,38 @@ frames, playback state, network underruns and waits on flow-field jobs. A prolon
 network interruption still pauses playback, and slow simulation ticks still affect
 rendering because simulation and rendering share a thread.
 
-Everyone needs the same build. Each player controls one team; walls are shared and `F1` is disabled. There is no encryption or authentication (LAN or VPN only), and no rejoining.
+Everyone needs the same build. Each player controls one team. Debug wall editing and team-wide target cycling are disabled in multiplayer and normal offline games. Launch either the native or web binary with `--sandbox` to enable those tools offline. There is no encryption or authentication (LAN or VPN only), and no rejoining.
 
 ## Buildings
 
 Each participating team starts with 250 resources, a Headquarters, Warehouse and Producer, and no units. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Deposits hold 400–800 resources; starter deposits hold 600. Workers prioritize unfinished buildings when not carrying resources. Right-click a deposit or blueprint to assign a worker.
 
-Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains standard units (20 resources, 3 s), researches +50% speed for its future standard units (180, 15 s) and unlocks cannon production (250, 20 s). Cannons cost 600 and take 12 s. Both upgrades are per producer. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
+Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains infantry, scouts, heavy infantry and ranged units, researches +50% speed for future infantry, scouts, heavy and ranged units (180, 15 s) and unlocks cannon production (250, 20 s). Both upgrades apply to the entire team, including future producers. Each research task can only be pending once per team. Existing units, cannons and workers retain their original speed. Cannons cost 600 and take 12 s. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Cancel removes the most recently queued task per selected building and refunds its full cost, even if it is currently active. Ctrl-click cancels up to ten per building. Destroying a building does not refund its queue. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
 
-Choose a team, then a building in the palette or press G/P. The green or red preview reflects affordability and the tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases execute instantly at the scheduled tick if the footprint is clear and the team has resources. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
+A Tower (150 resources, 9 worker-seconds) has 650 HP and automatically deals 18 damage once per second to the nearest visible hostile unit within 80 units of its footprint. It does not attack buildings or fire during construction.
+
+Choose a team, then a building in the palette or press G/P/T. The green or red preview reflects affordability and the tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
 The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. It cannot be purchased. Losing it eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
 
 Right-click with producers selected to set their rally points. Newly produced units automatically move there, sharing a formation and flow field with other producers at that destination. Cannons have 100 HP, a 3 s reload and 35 nominal damage at one tile. Splash follows inverse-square falloff out to approximately 4.24 tiles. It damages enemies only, including buildings.
 
 Normal matches generate terrain from two six-octave fixed-point 2D Perlin FBM fields, with clear spawn zones and connected spawn areas. The multiplayer host sends the map seed and participant count in the start message. The offline/web sandbox supports up to four manually controlled teams. The stress fixture retains the original walls and pre-spawned armies.
+
+## Unit roster
+
+All costs and combat values are initial balance values, subject to playtests. Speeds are world units per second before research.
+
+| Unit | Cost | Train time | HP | Speed | Radius | Attack |
+|---|---:|---:|---:|---:|---:|---|
+| Infantry | 20 | 3 s | 100 | 20 | 1.6 | 8 melee / 0.5 s, 5 ranged / 1.5 s |
+| Scout | 25 | 2.5 s | 55 | 32 | 1.2 | 4 melee / 0.6 s |
+| Heavy | 55 | 6 s | 220 | 14 | 2.4 | 15 melee / 0.7 s |
+| Ranged | 40 | 4.5 s | 75 | 18 | 1.6 | 12 damage / 1.2 s, 2–64 range |
+| Cannon | 600 | 12 s | 100 | 10 | 3.2 | 35 splash / 3 s, 200–400 range |
+| Worker | 30 | 3 s | 100 | 20 | 1.6 | Unarmed |
+
+Infantry remains the original general-purpose hybrid unit. Scouts are faster and weaker, heavies anchor the front, ranged units fight from behind, and workers collect resources. All units use fixed-point stats.
 
 ## Economic pathfinding
 
@@ -97,7 +117,7 @@ cargo test --lib worker_pathfinding_profile -- --ignored --nocapture
 
 ## Formations
 
-A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.
+A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Mixed formations prioritize heavies, infantry, scouts, ranged units, cannons and workers from front to back. Units within each role preserve spatial ordering. Slots account for the largest collider and larger units check clearance on pulled navigation shortcuts. The travel pace is based on the slowest unit still on the same active order; avoidance and docking remain local. Military crowd costs weight occupied area by collider size and use the greater of infantry speed and the routed group pace as the reference speed. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.
 
 ## Browser viewer
 
@@ -109,9 +129,9 @@ cargo run --release --bin web
 
 Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, per-team population cap presets (200 to 5000), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
 
-Browser controls: `1`-`4` control a team, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, Hold A and left- or right-click attack-moves, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `F1` cycles team targets, `B` builds walls, `V` erases walls, arrow keys, screen edges and middle-drag pan, and the wheel zooms.
+Browser controls: `1`-`4` control a team, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, Hold A and left- or right-click attack-moves, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `H` holds position, hold R and right-click to patrol, and in sandbox mode only `F1` cycles team targets, `B` builds walls, `V` erases walls; arrow keys, screen edges and middle-drag pan, and the wheel zooms.
 
-Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Wall` and `Erase`. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
+Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Patrol` (tap a destination); `Wall` and `Erase` are available in sandbox mode. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
 
 The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, pass a bind address explicitly:
 
@@ -140,4 +160,4 @@ Binding to `0.0.0.0` exposes the command API to the network. Use it only on a tr
 
 The supported map dimensions are 8 to 16000 world units per axis; external world coordinates are bounded to ±16000. Q48.16 has a resolution of 2^-16 and scalar range [-2^47, 2^47 - 2^-16]. The squared distance of opposite corners of that coordinate range is 2,048,000,000 (within the scalar range). Integer square roots and checked vector arithmetic avoid intermediate overflow. The documented limits assume built-in mass/radius/thrust and normal simulation APIs; arbitrary ECS mutation or future extreme unit types require another range audit. Input conversion clamps exceptionally remote finite pointer coordinates, rejecting NaN/Inf.
 
-The library is designed for bit-reproducible simulation given identical initial state, IDs, tick-stamped commands in identical order and the same simulation version. Fixed arithmetic cannot by itself guarantee network determinism: serialization, entity allocation, queue synchronization, and cross-platform replay verification remain necessary. `state_hash` is a diagnostic checksum, not a cryptographic proof. The test replay reports a digest covering all 300 tick hashes with `cargo test identical_runs_are_bit_identical -- --nocapture`.
+The library is designed for bit-reproducible simulation given identical initial state, IDs, tick-stamped commands in identical order and the same simulation version. Fixed arithmetic cannot by itself guarantee network determinism: serialization, entity allocation, queue synchronization, and cross-platform replay verification remain necessary. `state_hash` is a diagnostic checksum, not a cryptographic proof. The test replay reports a digest covering all 300 tick hashes with `cargo test replay_matches_across_architectures -- --nocapture`. The gameplay-5 hash format changed, so the former golden digest is obsolete. Compare exported files under `target/determinism` between machines, or set `PERCZAKIUM_REPLAY_DIGEST` to a verified hexadecimal digest to enforce an exact match.

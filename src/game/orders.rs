@@ -30,6 +30,8 @@ pub(super) struct Order {
     pub(super) anchor: SimVec2,
     /// Units this close to the anchor may head straight for their posts
     pub(super) seek_radius: SimScalar,
+    pub(super) pace: SimScalar,
+    pub(super) clearance: SimScalar,
 }
 
 impl Game {
@@ -125,6 +127,8 @@ impl Game {
                 forward,
                 anchor: destination,
                 seek_radius: arrival_radius,
+                pace: s!(0),
+                clearance: s!(0),
             },
         );
         self.navigation.pending.push_back(id);
@@ -133,7 +137,10 @@ impl Game {
             if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
             let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
             tasks.economy = None;
-            if !append {
+            tasks.hold = None;
+            if !append || tasks.patrol {
+                if tasks.patrol { tasks.following = None; }
+                tasks.patrol = false;
                 tasks.queue.clear();
                 tasks.engaged = false;
             }
@@ -147,14 +154,16 @@ impl Game {
     pub(super) fn form_up(&mut self, id: OrderId) {
         let mut units = Vec::new();
         let mut radius = s!(0);
-        for (unit, pos, col, tasks) in self
+        let mut pace = SimScalar::MAX;
+        for (unit, pos, col, thrust, drag, kind, tasks) in self
             .entities
-            .query_mut::<(hecs::Entity, &Position, &Collider, &mut Tasks)>()
+            .query_mut::<(hecs::Entity, &Position, &Collider, &super::Thrust, &super::Resistance, Option<&super::UnitKind>, &mut Tasks)>()
         {
-            if tasks.queue.back() == Some(&id) {
+            if tasks.queue.back() == Some(&id) && !tasks.patrol {
                 tasks.post = None;
                 radius = radius.max(col.radius);
-                units.push((unit, pos.0));
+                pace = pace.min(div(thrust.0, drag.0));
+                units.push((unit, pos.0, kind.map_or(1, |k| k.rank())));
             }
         }
         if units.is_empty() {
@@ -180,6 +189,8 @@ impl Game {
             .max()
             .unwrap_or_default();
         order.anchor = anchor;
+        order.pace = pace;
+        order.clearance = radius;
         order.seek_radius = order
             .arrival_radius
             .max(furthest + formation::spacing(radius) * s!(2));
@@ -225,11 +236,11 @@ impl Game {
     /// such as when one already standing is in front of one trying to get past
     pub(super) fn resort_posts(&mut self) {
         let orders = &self.navigation.orders;
-        let mut groups: BTreeMap<OrderId, Vec<(hecs::Entity, SimVec2, SimScalar, Post)>> =
+        let mut groups: BTreeMap<OrderId, Vec<(hecs::Entity, SimVec2, SimScalar, Post, u8)>> =
             BTreeMap::new();
-        for (unit, pos, col, tasks) in self
+        for (unit, pos, col, tasks, kind) in self
             .entities
-            .query_mut::<(hecs::Entity, &Position, &Collider, &Tasks)>()
+            .query_mut::<(hecs::Entity, &Position, &Collider, &Tasks, Option<&super::UnitKind>)>()
         {
             let Some(&post) = tasks.active_post() else {
                 continue;
@@ -242,7 +253,7 @@ impl Game {
                 groups
                     .entry(post.order)
                     .or_default()
-                    .push((unit, pos.0, col.radius, post));
+                    .push((unit, pos.0, col.radius, post, kind.map_or(1, |k| k.rank())));
             }
         }
 
@@ -251,14 +262,14 @@ impl Game {
 
             // a trade needs at least one unit that is not standing yet
             for a in 0..units.len() {
-                let (unit, position, radius, post) = units[a];
+                let (unit, position, radius, post, rank) = units[a];
                 if post.phase == PostPhase::Hold {
                     continue;
                 }
 
                 let mut best = None;
                 let mut best_gain = RESORT_MIN_GAIN;
-                for (b, &(_, other, other_radius, theirs)) in units.iter().enumerate() {
+                for (b, &(_, other, other_radius, theirs, other_rank)) in units.iter().enumerate() {
                     let now = position
                         .distance_squared(post.position)
                         .strict_add(other.distance_squared(theirs.position));
@@ -269,7 +280,7 @@ impl Game {
 
                     // the line checks are the expensive part, so they go last
                     if gain > best_gain
-                        && radius == other_radius
+                        && radius == other_radius && rank == other_rank
                         && self.map.can_pass(position, theirs.position, radius)
                         && self.map.can_pass(other, post.position, radius)
                     {
@@ -281,7 +292,7 @@ impl Game {
                 let Some(b) = best else {
                     continue;
                 };
-                let (other_unit, .., theirs) = units[b];
+                let (other_unit, _, _, theirs, _) = units[b];
                 for (i, unit, position) in
                     [(a, unit, theirs.position), (b, other_unit, post.position)]
                 {
@@ -304,6 +315,41 @@ impl Game {
             if let Ok(tasks) = self.entities.query_one_mut::<&mut Tasks>(unit) {
                 *tasks = Tasks::default();
             }
+        }
+    }
+
+    pub fn hold_position(&mut self, units: Vec<hecs::Entity>) {
+        for unit in units {
+            if !self.entities.get::<&TeamMember>(unit).is_ok_and(|t| !self.is_eliminated(t.0)) { continue; }
+            let Ok(pos) = self.entities.get::<&Position>(unit).map(|p| p.0) else { continue };
+            if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
+            if let Ok(tasks) = self.entities.query_one_mut::<&mut Tasks>(unit) {
+                *tasks = Tasks { hold: Some(pos), ..Tasks::default() };
+            }
+        }
+    }
+
+    /// Patrol between the group's starting centroid and the selected point.
+    pub fn patrol(&mut self, mut units: Vec<hecs::Entity>, destination: SimVec2) {
+        if !destination.in_world_range() { return; }
+        units.sort_unstable(); units.dedup();
+        units.retain(|&id| self.entities.satisfies::<(&super::Unit, &Position, &Tasks, &Collider)>(id)
+            && self.entities.get::<&TeamMember>(id).is_ok_and(|t| !self.is_eliminated(t.0)));
+        if units.is_empty() { return; }
+        let mut x = 0i64; let mut y = 0i64;
+        for &id in &units {
+            let p = self.entities.get::<&Position>(id).unwrap().0;
+            x += p.x.to_bits(); y += p.y.to_bits();
+        }
+        let n = units.len() as i64;
+        let origin = vec2(SimScalar::from_bits(x/n), SimScalar::from_bits(y/n));
+        if origin.distance_squared(destination) <= TILE_SIZE * TILE_SIZE { return; }
+        self.attack_move(units.clone(), destination, false);
+        self.attack_move(units.clone(), origin, true);
+        for id in units {
+            let tasks = self.entities.query_one_mut::<&mut Tasks>(id).unwrap();
+            tasks.patrol = true;
+            tasks.post = None;
         }
     }
 
@@ -372,10 +418,18 @@ impl Game {
         let mut used = BTreeSet::new();
         let mut active = BTreeSet::new();
 
-        for tasks in self.entities.query_mut::<&Tasks>() {
+        let mut paces = BTreeMap::<OrderId, SimScalar>::new();
+        for (tasks, thrust, drag) in self.entities.query_mut::<(&Tasks, &super::Thrust, &super::Resistance)>() {
             used.extend(tasks.following);
             used.extend(tasks.queue.iter().copied());
-            active.extend(tasks.queue.front().copied());
+            if let Some(&id) = tasks.queue.front() {
+                active.insert(id);
+                let speed = div(thrust.0, drag.0);
+                paces.entry(id).and_modify(|p| *p = (*p).min(speed)).or_insert(speed);
+            }
+        }
+        for (id, pace) in paces {
+            if let Some(order) = self.navigation.orders.get_mut(&id) { order.pace = pace; }
         }
 
         self.navigation.orders.retain(|id, _| used.contains(id));
@@ -406,6 +460,7 @@ impl Game {
                 && flow.reached(map, pos.0, orders[&current].arrival_radius)
             {
                 tasks.queue.pop_front();
+                if tasks.patrol { tasks.queue.push_back(current); }
                 tasks.following = Some(next);
             }
         }

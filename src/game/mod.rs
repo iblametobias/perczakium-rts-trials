@@ -28,6 +28,8 @@ mod render;
 pub use render::Renderer;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod gameplay5_tests;
 mod units;
 mod team;
 mod state;
@@ -52,7 +54,7 @@ pub use physics::{Body, BodyQuery};
 pub use team::{Team, TeamMember, Resources, Participant, Eliminated};
 pub use units::{
     Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Rotation, Tasks,
-    Thrust, Unit, Velocity,
+    Thrust, Unit, UnitKind, Velocity,
 };
 
 pub struct Game {
@@ -137,12 +139,24 @@ impl Game {
     }
 
     pub fn spawn_cannon(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
+        self.spawn_typed_unit(pos, team, UnitKind::Cannon)
+    }
+
+    pub fn unit_kind(&self, id: hecs::Entity) -> UnitKind {
+        self.entities.get::<&UnitKind>(id).map_or(UnitKind::Infantry, |k| *k)
+    }
+
+    pub fn spawn_typed_unit(&mut self, pos: SimVec2, team: TeamMember, kind: UnitKind) -> hecs::Entity {
         let id = self.spawn_unit(pos, team);
-        *self.entities.get::<&mut Weapons>(id).unwrap() = crate::example::CANNON_WEAPONS;
-        self.entities.get::<&mut Collider>(id).unwrap().radius *= s!(2);
-        self.entities.get::<&mut Mass>(id).unwrap().0 *= s!(4);
-        self.entities.get::<&mut Thrust>(id).unwrap().0 *= s!(2);
-        self.entities.get::<&mut Resistance>(id).unwrap().0 *= s!(4);
+        let drag = crate::example::TEST_UNIT_RESISTANCE * kind.mass();
+        *self.entities.get::<&mut UnitKind>(id).unwrap() = kind;
+        self.entities.get::<&mut Collider>(id).unwrap().radius = kind.radius();
+        self.entities.get::<&mut Mass>(id).unwrap().0 = kind.mass();
+        self.entities.get::<&mut Resistance>(id).unwrap().0 = drag;
+        self.entities.get::<&mut Thrust>(id).unwrap().0 = drag * kind.speed();
+        *self.entities.get::<&mut Health>(id).unwrap() = Health::full(kind.health());
+        *self.entities.get::<&mut Weapons>(id).unwrap() = kind.weapons();
+        if kind == UnitKind::Worker { self.entities.insert_one(id, Worker::default()).unwrap(); }
         id
     }
 

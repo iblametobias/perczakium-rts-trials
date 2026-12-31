@@ -45,6 +45,7 @@ impl Renderer {
             BuildingType::Headquarters => shapes::draw_rectangle(mid.x-size/3.0, mid.y-size/3.0, size*2.0/3.0, size*2.0/3.0, c),
             BuildingType::Warehouse => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
             BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, size / 4.0, c),
+            BuildingType::Tower => shapes::draw_circle_lines(mid.x, mid.y, size / 3.0, 3.0, c),
         }
     }
 
@@ -96,6 +97,7 @@ impl Renderer {
                     s / 2.5,
                     color::BLACK,
                 ),
+                BuildingKind::Tower => shapes::draw_circle_lines(mid.x, mid.y, s / 3.0, 3.0, color::BLACK),
                 BuildingKind::Producer { .. } => {
                     shapes::draw_circle(mid.x, mid.y, s / 4.0, color::BLACK)
                 }
@@ -119,9 +121,9 @@ impl Renderer {
             draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
         }
 
-        for (pos, prev, col, team, weapons, rotation, worker) in game
+        for (pos, prev, col, team, kind, rotation) in game
             .entities
-            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::Weapons>, &super::Rotation, Option<&super::Worker>)>()
+            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::UnitKind>, &super::Rotation)>()
             .iter()
         {
             let color = team
@@ -131,9 +133,12 @@ impl Renderer {
             let p = camera.to_screen_position(to_screen(prev.0).lerp(to_screen(pos.0), alpha));
 
             let radius = col.radius.to_num::<f32>() * camera.zoom;
-            if weapons.is_some_and(|w| w.splash) {
-                shapes::draw_rectangle(p.x-radius, p.y-radius, radius*2.0, radius*2.0, color);
-            } else if worker.is_some() { shapes::draw_rectangle(p.x-radius,p.y-radius,radius*2.0,radius*2.0,color); } else { draw_disc(circle, p, radius, color); }
+            match kind.copied().unwrap_or(super::UnitKind::Infantry) {
+                super::UnitKind::Cannon | super::UnitKind::Worker => shapes::draw_rectangle(p.x-radius, p.y-radius, radius*2.0, radius*2.0, color),
+                super::UnitKind::Scout => shapes::draw_poly(p.x, p.y, 3, radius, 0.0, color),
+                super::UnitKind::Ranged => shapes::draw_poly(p.x, p.y, 4, radius, 0.0, color),
+                _ => draw_disc(circle, p, radius, color),
+            }
             let heading = to_screen(rotation.forward) * radius;
             shapes::draw_line(p.x,p.y,p.x+heading.x,p.y+heading.y,1.0, color::BLACK);
         }
