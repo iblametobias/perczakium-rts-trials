@@ -34,33 +34,83 @@ impl Game {
     }
 
     pub(crate) fn generate_deposits(&mut self, seed: u64, spawns: &[SimVec2]) {
+        use std::{cmp::Reverse, collections::{BTreeMap, BinaryHeap}};
+        use crate::map::NEIGHBORS;
+
         let Some(&first) = spawns.first() else { return };
-        let open = self.map.nearest_open(first + SimVec2::from_ints(0, 40));
-        let reachable = self.map.reachable(self.map.tiles.position_to_tile(open));
-        let size = self.map.tiles.get_size();
-        // One finite deposit per roughly 96x96 world units; stable seeded jitter.
-        for y in (5..size.y-5).step_by(12) {
-            for x in (5..size.x-5).step_by(12) {
-                let h = seed.wrapping_add((x as u64).wrapping_mul(0x9e3779b97f4a7c15))
-                    ^ (y as u64).wrapping_mul(0xbf58476d1ce4e5b9);
-                let h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-                let tile = ivec2(x + (h % 5) as i32 - 2, y + ((h >> 8) % 5) as i32 - 2);
-                let Some(i) = self.map.tiles.tile_to_index(tile) else { continue };
-                let p = self.map.tiles.tile_to_position(tile) + SimVec2::splat(TILE_SIZE / s!(2));
-                if reachable[i] && self.map.collide(p, s!(3)) == p {
-                    self.economy_state.deposits.push(ResourceDeposit { position: p, remaining: 400 + ((h >> 16) % 5) as u32 * 100 });
+        let map = &self.map;
+        let middle = self.map_border / s!(2);
+        let half = SimVec2::splat(TILE_SIZE / s!(2));
+        let center = |i| map.tiles.index_to_position(i) + half;
+        let inward = |spawn: SimVec2| spawn + (middle - spawn).normalize_or_zero() * s!(96);
+        // HQs already occupy their footprints. Start outside the first HQ.
+        let open = map.nearest_open(inward(first));
+        let reachable = map.reachable(map.tiles.position_to_tile(open));
+        let nearest = |point: SimVec2| reachable.iter().enumerate()
+            .filter(|&(_, &yes)| yes)
+            .min_by_key(|&(i, _)| (center(i).distance_squared(point), i))
+            .map(|(i, _)| i);
+        let Some(hub) = nearest(middle) else { return };
+        let starts: Vec<_> = spawns.iter().filter_map(|&p| nearest(inward(p))).collect();
+
+        // One seeded shortest-path tree connects all players to a common
+        // contested hub. Bias route costs by coarse terrain noise so the
+        // veins meander through open terrain instead of crossing walls.
+        let n = reachable.len();
+        let mut distance = vec![u32::MAX; n];
+        let mut parent = vec![usize::MAX; n];
+        let mut heap = BinaryHeap::new();
+        let noise = |tile: TileVec2| {
+            let mut h = seed ^ ((tile.x / 7) as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                ^ ((tile.y / 7) as u64).wrapping_mul(0xbf58476d1ce4e5b9);
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            ((h ^ (h >> 27)) % 13) as u32
+        };
+        distance[hub] = 0;
+        heap.push(Reverse((0u32, hub)));
+        let mut pending = starts.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        while let Some(Reverse((cost, i))) = heap.pop() {
+            if cost != distance[i] { continue; }
+            pending.remove(&i);
+            if pending.is_empty() { break; }
+            let tile = map.tiles.index_to_tile(i);
+            for (d, step) in NEIGHBORS {
+                if !map.can_step(tile, d) { continue; }
+                let j = map.tiles.tile_to_index(tile + d).unwrap();
+                let next = cost + step + noise(tile + d);
+                if next < distance[j] {
+                    distance[j] = next;
+                    parent[j] = i;
+                    heap.push(Reverse((next, j)));
                 }
             }
         }
-        // Symmetric, guaranteed nearby starter deposits.
-        for &spawn in spawns {
-            for offset in [SimVec2::from_ints(0, -88), SimVec2::from_ints(0, 88)] {
-                let p = spawn + offset;
-                if self.map.tiles.position_to_index(p).is_some_and(|i| reachable[i]) && self.map.collide(p, s!(3)) == p {
-                    self.economy_state.deposits.push(ResourceDeposit { position: p, remaining: 600 });
+
+        // Deposit nodes roughly every 16–24 world units, with much smaller
+        // reserves near bases. Shared portions of veins only get one node.
+        let mut nodes = BTreeMap::<usize, u32>::new();
+        for start in starts {
+            let mut i = start;
+            let mut steps = 0;
+            loop {
+                if steps % 2 == 0 || i == hub {
+                    let p = center(i);
+                    if map.collide(p, s!(3)) == p {
+                        let from_base = spawns.iter().map(|&base| p.distance(base)).min().unwrap();
+                        let amount = if from_base < s!(160) { 80 }
+                            else if from_base < s!(320) { 160 }
+                            else { 320 + noise(map.tiles.index_to_tile(i)) * 10 };
+                        nodes.insert(i, amount);
+                    }
                 }
+                if i == hub || parent[i] == usize::MAX { break; }
+                i = parent[i];
+                steps += 1;
             }
         }
+        self.economy_state.deposits = nodes.into_iter().map(|(i, remaining)| ResourceDeposit {
+            position: center(i), remaining,
+        }).collect();
     }
 
     /// Workers explicitly assigned a job skip military order creation. Other

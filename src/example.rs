@@ -172,6 +172,14 @@ impl TestWorld {
             game.set_starting_resources(team, 250);
             if !start_with_units { game.entities.insert_one(team, crate::game::Participant).unwrap(); }
         }
+        let mut hq_centers = spawns;
+        if !start_with_units {
+            let kind = BuildingType::Headquarters;
+            for i in 0..players {
+                assert!(game.place_building(teams[i], spawns[i], kind.kind(game.building_unit_cap)), "HQ spawn blocked");
+                hq_centers[i] = game.building_min_kind(spawns[i], kind) + SimVec2::splat(kind.footprint() / s!(2));
+            }
+        }
         let count = if start_with_units { config.units_per_team.max(0) } else { 0 };
         game.building_unit_cap = 2 * config.units_per_team.max(1) as u32;
         let width = count.isqrt().max(1);
@@ -179,7 +187,11 @@ impl TestWorld {
         let block_center = if count == 0 { SimVec2::ZERO } else { SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2) };
         let units = std::array::from_fn(|team| {
             if !start_with_units {
-                return if team < players { vec![game.spawn_worker(spawns[team], TeamMember(teams[team]))] } else { Vec::new() };
+                return if team < players {
+                    let center = hq_centers[team];
+                    let direction = (border / s!(2) - center).normalize_or_zero();
+                    vec![game.spawn_worker(center + direction * s!(64), TeamMember(teams[team]))]
+                } else { Vec::new() };
             }
             (0..count)
                 .map(|i| {
@@ -207,7 +219,7 @@ impl TestWorld {
             }
         }
 
-        if !start_with_units { game.generate_deposits(seed, &spawns[..players]); }
+        if !start_with_units { game.generate_deposits(seed, &hq_centers[..players]); }
 
         // both teams of a pair are sent to the same point, so they run into each other
         let mut front = spawns;
@@ -228,6 +240,13 @@ impl TestWorld {
         };
         if start_with_units { world.send_teams(); }
         world
+    }
+
+    /// The actual tile-snapped HQ centre, for client camera initialization.
+    pub fn headquarters_center(&self, player: usize) -> Option<SimVec2> {
+        let team = *self.teams.get(player)?;
+        self.game.buildings().find(|b| b.team == team && b.building_type() == BuildingType::Headquarters)
+            .map(|b| b.min + SimVec2::splat(b.footprint() / s!(2)))
     }
 
     /// Sends every team on to its next target: the battle, then each rotation
@@ -262,7 +281,7 @@ mod tests {
         let c = TestWorld::with_players(config, 2, 54321);
         assert_eq!(a.game.state_hash(), b.game.state_hash());
         assert_ne!(a.game.state_hash(), c.game.state_hash());
-        assert_eq!(a.game.buildings().len(), 0);
+        assert_eq!(a.game.buildings().len(), 2);
         assert_eq!(a.game.entities.query::<&crate::game::Worker>().iter().count(), 2);
         for &team in &a.teams[..2] { assert!(a.game.is_active(team)); }
         assert!(!a.game.match_finished());
@@ -274,12 +293,12 @@ mod tests {
     }
 
     #[test]
-    fn normal_matches_start_with_one_worker_and_no_buildings() {
+    fn normal_matches_start_with_one_worker_and_hq() {
         let mut world = TestWorld::new(Config::default());
         assert!(world.units.iter().all(|units| units.len() == 1));
         assert_eq!(world.game.entities.query::<&Unit>().iter().count(), TEAM_COUNT);
         assert_eq!(world.game.entities.query::<&crate::game::Worker>().iter().count(), TEAM_COUNT);
-        assert_eq!(world.game.buildings().len(), 0);
+        assert_eq!(world.game.buildings().len(), TEAM_COUNT);
         assert_eq!(world.game.building_unit_cap, 800);
         for team in world.teams { assert_eq!(world.game.resources(team), 250); }
         for _ in 0..50 { world.game.update(); }
@@ -288,12 +307,59 @@ mod tests {
     }
 
     #[test]
-    fn losing_only_worker_before_hq_eliminates_player() {
+    fn ore_veins_connect_all_starting_bases() {
+        for (width, height, players, seed) in [
+            (960, 544, 4, 1),
+            (544, 960, 3, 12345),
+            (1920, 1080, 2, 54321),
+            (1360, 768, 1, 2026),
+        ] {
+            let world = TestWorld::with_players(Config { width, height, units_per_team: 25 }, players, seed);
+            let game = &world.game;
+            let deposits = game.deposits();
+            let map = &game.map;
+            assert!(deposits.iter().any(|d| d.remaining >= 320));
+            for i in 0..players {
+                let hq = world.headquarters_center(i).unwrap();
+                let building = game.buildings().find(|b| b.team == world.teams[i]).unwrap();
+                assert_eq!(building.construction, 0);
+                assert_eq!(building.building_type(), BuildingType::Headquarters);
+                assert_eq!(hq, building.min + SimVec2::splat(building.footprint() / s!(2)));
+                let worker = game.entities.get::<&Position>(world.units[i][0]).unwrap().0;
+                assert_eq!(map.collide(worker, s!(3)), worker);
+                assert!(deposits.iter().any(|d| d.position.distance(worker) <= s!(48) && d.remaining == 80));
+                let reachable = map.reachable(map.tiles.position_to_tile(worker));
+                for deposit in deposits {
+                    assert!(reachable[map.tiles.position_to_index(deposit.position).unwrap()]);
+                    assert_eq!(map.collide(deposit.position, s!(3)), deposit.position);
+                }
+            }
+
+            // Follow adjacent ore nodes to ensure no vein is isolated.
+            let mut seen = vec![false; deposits.len()];
+            let mut queue = vec![0];
+            seen[0] = true;
+            let mut head = 0;
+            while let Some(&i) = queue.get(head) {
+                head += 1;
+                for (j, d) in deposits.iter().enumerate() {
+                    if !seen[j] && d.position.distance_squared(deposits[i].position) <= s!(24) * s!(24) {
+                        seen[j] = true;
+                        queue.push(j);
+                    }
+                }
+            }
+            assert!(seen.iter().all(|&b| b), "disconnected veins: {width}x{height}, seed {seed}");
+        }
+    }
+
+    #[test]
+    fn completed_hq_keeps_player_active_after_worker_loss() {
         let mut world = TestWorld::with_players(Config::default(), 2, 12345);
         world.game.entities.despawn(world.units[0][0]).unwrap();
         world.game.update();
-        assert_eq!(world.game.winner(), Some(world.teams[1]));
-        assert!(!world.game.is_active(world.teams[0]));
+        assert_eq!(world.game.winner(), None);
+        assert!(world.game.is_active(world.teams[0]));
     }
 
 }

@@ -158,9 +158,14 @@ async fn main() {
     let mut scene = TestWorld::with_players(config, players, seed);
     let map_border = to_screen(scene.border);
     let mut renderer = Renderer::default();
+    let mut currently_selected = player.or(Some(0));
     let mut camera = Camera::new(map_border / 2.0);
     let initial_view = Vec2::from(macroquad::miniquad::window::screen_size());
     camera.zoom = (initial_view.x / map_border.x).min(initial_view.y / map_border.y).clamp(0.05, 1.0);
+
+    if let Some(center) = currently_selected.and_then(|team| scene.headquarters_center(team)) {
+        camera.focus(to_screen(center), map_border, initial_view);
+    }
 
     let team_colors = [colors::RED, colors::BLUE, colors::PURPLE, colors::WHITE];
     for (team, color) in scene.teams.into_iter().zip(team_colors) {
@@ -169,7 +174,6 @@ async fn main() {
 
     let mut update_manager = UpdateManager::new();
 
-    let mut currently_selected = player;
     let mut selection = Selection::default();
     let mut placement = None;
     let mut last_click: Option<(f64, SelectionHit, Vec2)> = None;
@@ -202,6 +206,12 @@ async fn main() {
         for (action, team) in [("team_1", Some(0)), ("team_2", Some(1)), ("team_3", Some(2)), ("team_4", Some(3)), ("observe", None)] {
             if player.is_none() && frame.has(action) && currently_selected != team {
                 currently_selected = team;
+                if let Some(center) = team.and_then(|team| scene.headquarters_center(team)) {
+                    camera.focus(to_screen(center), map_border, display_size);
+                } else {
+                    camera.position = map_border / 2.0;
+                    camera.zoom = (display_size.x / map_border.x).min(display_size.y / map_border.y).clamp(0.05, 1.0);
+                }
                 bindings.reset();
                 selection.clear();
                 placement = None;

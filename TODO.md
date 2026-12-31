@@ -64,7 +64,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 
 ### Match flow
 - [x] Separate playable scenarios from the benchmark/demo world
-- [x] One-worker, zero-building start, free constructible HQ and bootstrap elimination rules
+- [x] One-worker, completed-HQ start, HQ-centred camera and HQ elimination rules
+- [x] Connected, seeded ore veins with limited starter deposits and richer contested interiors
 - [x] Define starting resources, units and spawn positions
 - [x] Remove automatic opening orders from normal matches
 - [ ] Assign players and teams through match settings

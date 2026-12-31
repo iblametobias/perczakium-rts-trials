@@ -14,7 +14,7 @@ pub const LOAD_SCALE: u32 = 16;
 const WALL_COST: u32 = 6;
 const PULL_SLACK: u32 = 12;
 
-const NEIGHBORS: [(TileVec2, u32); 8] = [
+pub(crate) const NEIGHBORS: [(TileVec2, u32); 8] = [
     (ivec2(1, 0), 10),
     (ivec2(-1, 0), 10),
     (ivec2(0, 1), 10),
@@ -78,7 +78,7 @@ impl Map {
     }
 
     /// Diagonal steps are not allowed to cut wall corners
-    fn can_step(&self, from: TileVec2, d: TileVec2) -> bool {
+    pub(crate) fn can_step(&self, from: TileVec2, d: TileVec2) -> bool {
         self.is_open(from + d)
             && (d.x == 0
                 || d.y == 0

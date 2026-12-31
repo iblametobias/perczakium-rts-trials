@@ -86,7 +86,7 @@ fn two_peers_stay_identical() {
 }
 
 #[test]
-fn seeded_two_player_match_starts_with_workers_and_no_bases() {
+fn seeded_two_player_match_starts_with_workers_and_hqs() {
     let config = Config { width: 960, height: 544, units_per_team: 25 };
     let server = Server::spawn("127.0.0.1:0".parse().unwrap(), 2, config).unwrap();
     let mut clients: Vec<_> = (0..2).map(|_| Client::connect(server.address()).unwrap()).collect();
@@ -101,7 +101,7 @@ fn seeded_two_player_match_starts_with_workers_and_no_bases() {
                 *world = client.start().map(|start| {
                     assert_eq!(start.players, 2);
                     let world = TestWorld::with_players(start.config, start.players, start.seed);
-                    assert_eq!(world.game.buildings().len(), 0);
+                    assert_eq!(world.game.buildings().len(), 2);
                     assert_eq!(world.units.iter().map(Vec::len).sum::<usize>(), 2);
                     assert!(!world.game.is_active(world.teams[2]));
                     world
@@ -113,11 +113,8 @@ fn seeded_two_player_match_starts_with_workers_and_no_bases() {
                 while hashes.len() < 65 && client.step(world) {
                     hashes.push(world.game.state_hash());
                     if hashes.len() == 5 {
-                        let pos = world.game.entities.get::<&crate::game::Position>(world.units[player][0]).unwrap().0;
-                        let center = [(64,0),(-64,0),(0,64),(0,-64),(64,64),(-64,-64),(64,-64),(-64,64)]
-                            .into_iter().map(|(x,y)| pos + SimVec2::from_ints(x,y))
-                            .find(|&p| world.game.can_place_building_kind(p, BuildingType::Headquarters)).expect("open HQ site");
-                        client.send_command(&Command::PlaceBuilding { team, center, kind: BuildingType::Headquarters });
+                        let hq = world.game.buildings().find(|b| b.team == team && matches!(b.kind, BuildingKind::Headquarters)).unwrap().id;
+                        client.send_command(&Command::QueueBuildingTasks { team, buildings: vec![hq], task: BuildingTask::MakeWorker, count: 1 });
                     }
                     if hashes.len() == 55 && player == 0 {
                         let hq = world.game.buildings().find(|b| b.team == team && matches!(b.kind, BuildingKind::Headquarters)).unwrap().id;

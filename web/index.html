@@ -169,7 +169,9 @@
   let currentMapPreset = 2;
   let currentOrientation = 'landscape';
   let scenarioBusy = false;
+  let scenarioVersion = 0;
   let zoom = 1;
+  let focusPending = true;
   let panX = 0, panY = 0;
   let dragStart = null;
   let panStart = null;
@@ -406,27 +408,34 @@
     updateUnitInfo();
   }
   async function poll() {
+    const version = scenarioVersion;
     try {
       const response = await fetch('/api/state', { cache: 'no-store' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      snapshot = await response.json();
+      const next = await response.json();
+      if (scenarioBusy || version !== scenarioVersion) return;
+      snapshot = next;
       document.querySelectorAll("[data-sandbox]").forEach(b=>b.hidden=!snapshot.sandbox);
       updateStats();
+      if (focusPending) { focusTeam(); focusPending = false; }
       connection.textContent = '';
     } catch (error) {
       connection.textContent = ` · ${error.message}`;
+    } finally {
+      window.setTimeout(poll, 100);
     }
-    window.setTimeout(poll, 100);
   }
   function chooseTeam(team) {
     if (team >= 0 && snapshot?.active?.[team] === false) return;
-    if (activeTeam !== team) {
+    const changed = activeTeam !== team;
+    if (changed) {
       selected.clear();
       keybinds.reset();
       selectedBuildings.clear(); lastClick = null;
       chooseBuilding(null);
     }
     activeTeam = team;
+    if (changed && snapshot) focusTeam();
     menuButton.textContent = ['Observe', 'Red', 'Blue', 'Purple', 'White'][team + 1];
     menuButton.style.borderColor = team < 0 ? '' : COLORS[team];
     for (const button of document.querySelectorAll('[data-team]')) {
@@ -462,12 +471,12 @@
         mapPreset: currentMapPreset,
         portrait: currentOrientation === 'portrait'
       });
+      scenarioVersion++;
       selected.clear(); groups.clear();
       keybinds.reset();
       selectedBuildings.clear(); lastClick = null;
-      zoom = 1;
-      panX = 0;
-      panY = 0;
+      focusPending = true;
+      fitView();
       dragStart = null;
       panStart = null;
       editMode = null;
@@ -687,6 +696,21 @@
     const scale = Math.min(canvas.clientWidth / worldWidth, canvas.clientHeight / worldHeight) * zoom;
     panX = point.x - before.x * scale - (canvas.clientWidth - worldWidth * scale) / 2;
     panY = point.y - before.y * scale - (canvas.clientHeight - worldHeight * scale) / 2;
+  }
+  function focusTeam() {
+    const hq = activeTeam < 0 ? null : snapshot?.buildings.find(b => b[0] === activeTeam && b[3] === 2);
+    if (!hq) { fitView(); return; }
+    const { worldWidth: w, worldHeight: h } = snapshot;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height) return;
+    const x = hq[1] + hq[9] / 2, y = hq[2] + hq[9] / 2;
+    const fit = Math.min(width / w, height / h);
+    const scale = Math.max(fit, width / (2 * Math.max(1, Math.min(x, w - x))),
+      height / (2 * Math.max(1, Math.min(y, h - y))));
+    zoom = scale / fit;
+    panX = (w / 2 - x) * scale;
+    panY = (h / 2 - y) * scale;
+    constrainCamera();
   }
   function fitView() {
     zoom = 1;

@@ -66,7 +66,7 @@ Everyone needs the same build. Each player controls one team. Debug wall editing
 
 ## Buildings
 
-Each participating team starts with 250 resources, one worker and no buildings. Place the free HQ blueprint with Q or the HQ button to begin construction. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Deposits hold 400–800 resources; starter deposits hold 600. Workers prioritize unfinished buildings when not carrying resources or when no completed drop-off exists. Right-click a deposit or blueprint to assign a worker.
+Each participating team starts with 250 resources, one worker and a completed HQ. The camera starts centred on your HQ and refocuses when switching teams. Use Fit in the browser to see the entire map. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Ore forms long, seeded, connected veins through open terrain from every HQ towards a shared central hub. Deposits hold 80 resources within 160 units of any HQ, 160 within 320 units, and 320–440 farther away, encouraging expansion along the veins. Workers prioritize unfinished buildings when not carrying resources or when no completed drop-off exists. Right-click a deposit or blueprint to assign a worker.
 
 Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains infantry, scouts, heavy infantry and ranged units, researches +50% speed for future infantry, scouts, heavy and ranged units (180, 15 s) and unlocks cannon production (250, 20 s). Both upgrades apply to the entire team, including future producers. Each research task can only be pending once per team. Existing units, cannons and workers retain their original speed. Cannons cost 600 and take 12 s. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Cancel removes the most recently queued task per selected building and refunds its full cost, even if it is currently active. Ctrl-click cancels up to ten per building. Destroying a building does not refund its queue. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
 
@@ -74,7 +74,7 @@ A Tower (150 resources, 9 worker-seconds) has 650 HP and automatically deals 18 
 
 Choose a team, then a building in the palette or press Q/G/P/T. The green or red preview reflects availability, affordability and the tile-aligned footprint (8×8 for HQ, 4×4 otherwise). Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
-The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. One HQ blueprint per team is free and takes 8 worker-seconds to build. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
+The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. Each team starts with one completed HQ and cannot build another while it exists. In scenarios without an HQ, its blueprint is free and takes 8 worker-seconds to build. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
 
 Right-click with producers selected to set their rally points. Newly produced units automatically move there, sharing a formation and flow field with other producers at that destination. Cannons have 100 HP, a 3 s reload and 35 nominal damage at one tile. Splash follows inverse-square falloff out to approximately 4.24 tiles. It damages enemies only, including buildings.
 
@@ -159,7 +159,7 @@ Binding to `0.0.0.0` exposes the command API to the network. Use it only on a tr
 
 ## Defaults
 
-- 4 teams, each with one worker, 250 resources and no buildings.
+- 4 teams, each with one worker, one completed HQ and 250 resources.
 - 20 simulation ticks per second.
 - Map size: 1920 × 1080.
 - Profiler displayed during simulation.

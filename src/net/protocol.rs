@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000c;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000d;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
