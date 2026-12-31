@@ -255,6 +255,7 @@ fn main() {
     }
     let (batches, waits) = game.flow_batch_stats();
     eprintln!("Flow batches (including warmup): {batches}, main thread waited for {waits}");
+    eprintln!("Economic flows: {:?}", game.economic_flow_stats());
 
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
         if let Some(line) = status.lines().find(|line| line.starts_with("VmHWM:")) {

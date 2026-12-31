@@ -86,6 +86,9 @@ impl Game {
     pub(super) fn steer_and_integrate(&mut self, dt: SimScalar) {
         let grid = &self.spacial_grid;
         let flows = &self.flows;
+        let economic = &self.economic;
+        let deposits = &self.deposits;
+        let buildings = &self.buildings;
         let orders = &self.orders;
         let map = &self.map;
 
@@ -119,6 +122,7 @@ impl Game {
                     let post = tasks.active_post();
                     let task = match post {
                         _ if tasks.engaged => SimVec2::ZERO,
+                        _ if tasks.economy.is_some() => economic.steer(tasks.economy.unwrap(), map, pos.0, col.radius, deposits, buildings),
                         Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Seek => {
                             ((post.position - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1.0))

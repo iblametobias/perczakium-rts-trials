@@ -59,6 +59,42 @@ Right-click with producers selected to set their rally points. Newly produced un
 
 Normal matches generate terrain from two six-octave fixed-point 2D Perlin FBM fields, with clear spawn zones and connected spawn areas. The multiplayer host sends the map seed and participant count in the start message. The offline/web sandbox supports up to four manually controlled teams. The stress fixture retains the original walls and pre-spawned armies.
 
+## Economic pathfinding
+
+Automated workers retain independent mining, delivery and construction jobs, but
+route through shared destination-keyed fields (deposit ID or building ID).
+Building fields seed every walkable tile center within interaction range, so
+workers approach the cheapest reachable side instead of chasing a moving
+approach point. Orders issued to soldiers and manual worker move orders retain the
+existing crowd-aware military flow fields and formations.
+
+Economic fields use static terrain costs, a 21-bucket reverse Dijkstra queue, and
+shared, lazily memoized terrain edges. Steering uses local collision avoidance
+and bounded four-tile lookahead rather than full-map string pulling.
+Searches consume at most 8192 queue pops per simulation tick, including stale
+entries. Workers use settled cells before the search completes and try short,
+unobstructed direct paths while waiting. No economic job waits on a flow batch.
+
+Completed fields persist across trips. The cache keeps up to 64 fields or 32 MiB
+of direction data, whichever is smaller, and pins active routes even when this
+exceeds the inactive-cache target. A field uses one byte per tile. The terrain
+memo uses two bytes per tile, and a single search has temporary cost and queue
+storage. Terrain edits, building placement and destruction invalidate economic
+paths; depleted deposit fields are removed. Static economic fields need no
+periodic crowd refresh. All scheduling and eviction use deterministic order and
+tick counters, never elapsed time.
+
+`economic_fields` measures economic cache and search work per tick.
+`economic_flow_stats()` reports completed cached fields, pending/in-progress
+fields, total builds, cached destination reactivations and the last tick's queue
+pops. `flow_fields` and flow batch waits continue to report military routing.
+
+Run the worker-only performance fixture:
+
+```sh
+cargo test --lib worker_pathfinding_profile -- --ignored --nocapture
+```
+
 ## Formations
 
 A move order gives every unit a post in a block about `sqrt(n)` wide, centred on the destination and facing away from where the group started. Front units take front posts. Units travel by the flow field, head straight for their post once it is in sight and close enough, and go back to it if pushed off. A post has to be in plain view of the destination, so formations do not wrap behind walls; if there is not room for everyone, the rearmost units get no post. With queued orders only the last one forms up.

@@ -1,6 +1,8 @@
 use crate::{s, sim_math::*};
 mod building;
 mod economy;
+mod economy_flow;
+pub use economy_flow::EconomicFlowStats;
 pub use economy::{ResourceDeposit, Worker};
 mod combat;
 mod command;
@@ -51,6 +53,7 @@ pub struct Game {
     orders: BTreeMap<OrderId, Order>,
     next_order: OrderId,
     flows: HashMap<OrderId, FlowField>,
+    economic: economy_flow::EconomicNavigation,
     map_dirty: bool,
     tick: usize,
     commands: BTreeMap<usize, Vec<Command>>,
@@ -87,6 +90,7 @@ impl Game {
         p.insert("resolve_collisions", Profiler::new());
         p.insert("combat", Profiler::new());
         p.insert("flow_fields", Profiler::new());
+        p.insert("economic_fields", Profiler::new());
 
         Self {
             map_border,
@@ -96,6 +100,7 @@ impl Game {
             orders: BTreeMap::new(),
             next_order: 0,
             flows: HashMap::new(),
+            economic: Default::default(),
             map_dirty: false,
             tick: 0,
             commands: BTreeMap::new(),
@@ -142,6 +147,7 @@ impl Game {
             self.repath(&active);
         }
         self.update_flow_fields();
+        self.measure("economic_fields", Self::update_economic_fields);
         self.advance_tasks();
         if self.tick % orders::RESORT_TICKS == 0 {
             self.resort_posts();

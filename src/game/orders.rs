@@ -130,7 +130,9 @@ impl Game {
         self.pending.push_back(id);
 
         for unit in units {
+            if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
             let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
+            tasks.economy = None;
             if !append {
                 tasks.queue.clear();
                 tasks.engaged = false;

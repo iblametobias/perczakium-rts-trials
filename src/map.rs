@@ -1,3 +1,4 @@
+pub(crate) mod economic;
 use crate::{s, sim_math::*};
 use std::hash::{Hash, Hasher};
 use std::{cmp::Reverse, collections::BinaryHeap};

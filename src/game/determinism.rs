@@ -135,7 +135,7 @@ impl Game {
             );
             if let Ok(r) = self.entities.get::<&super::Rotation>(entity) { hash_vec2(r.forward, &mut hash); r.aim.is_some().hash(&mut hash); if let Some(a) = r.aim { hash_vec2(a, &mut hash); } }
             let worker = self.entities.get::<&super::Worker>(entity).ok();
-            worker.is_some().hash(&mut hash); if let Some(w) = worker { w.hash_state(&mut hash); }
+            worker.is_some().hash(&mut hash); if let Some(w) = worker { w.hash_state(&mut hash); tasks.economy.hash(&mut hash); }
             hash_vec2(p.0, &mut hash);
             hash_vec2(previous.0, &mut hash);
             hash_vec2(velocity.0, &mut hash);
@@ -226,6 +226,7 @@ impl Game {
             id.hash(&mut hash);
             self.flows[&id].hash_state(&mut hash);
         }
+        self.economic.hash_state(&mut hash);
         if let Some(batch) = &self.batch {
             1u8.hash(&mut hash);
             batch.apply_tick.hash(&mut hash);

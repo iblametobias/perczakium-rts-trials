@@ -1,10 +1,10 @@
 //! Finite deposits, deterministic worker jobs and construction.
 use std::hash::{Hash, Hasher};
 use crate::{map::TILE_SIZE, s, sim_math::*};
-use super::{Building, BuildingId, BuildingKind, Game, Position, TeamMember, Weapons};
+use super::{Building, BuildingId, BuildingKind, Game, Position, TeamMember, Weapons, Tasks, economy_flow::EconomicFlowKey};
 
 pub const LOAD: u32 = 20;
-const WORK_RANGE: SimScalar = s!(9);
+pub(super) const WORK_RANGE: SimScalar = s!(9);
 const EXTRACT_TICKS: u32 = 40;
 
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +19,7 @@ impl Default for Worker {
     fn default() -> Self { Self { cargo: 0, job: Job::Idle, timer: 0, manual: false } }
 }
 impl Worker {
+    pub(super) fn pause(&mut self) { self.job = Job::Idle; self.timer = 0; self.manual = true; }
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
         self.cargo.hash(hash); self.job.hash(hash); self.timer.hash(hash); self.manual.hash(hash);
     }
@@ -63,35 +64,43 @@ impl Game {
         }
     }
 
-    /// A manual move pauses automation until arrival. Clicking a deposit or
-    /// unfinished building directs the worker to it immediately.
-    pub(super) fn assign_worker_command(&mut self, units: &[hecs::Entity], point: SimVec2) {
+    /// Workers explicitly assigned a job skip military order creation. Other
+    /// selected units (including workers given ordinary moves) keep normal orders.
+    pub(super) fn assign_worker_command(&mut self, units: &[hecs::Entity], point: SimVec2) -> Vec<hecs::Entity> {
+        let mut ordinary = Vec::new();
         for &id in units {
-            let Ok(team) = self.entities.get::<&TeamMember>(id).map(|t| t.0) else { continue };
+            if !self.entities.satisfies::<&Worker>(id) { ordinary.push(id); continue; }
+            let Ok(team) = self.entities.get::<&TeamMember>(id).map(|t| t.0) else { continue; };
             let job = self.buildings.iter().find(|b| b.team == team && b.construction != 0 && point == point.clamp(b.min,b.max()))
                 .map(|b| Job::Build(b.id)).or_else(|| self.deposits.iter().enumerate()
                     .find(|(_,d)| d.remaining != 0 && d.position.distance_squared(point) <= s!(100)).map(|(i,_)| Job::Mine(i)));
-            if let Ok(mut w) = self.entities.get::<&mut Worker>(id) {
-                w.job = Job::Idle; w.timer = 0; w.manual = job.is_none();
-                // Replan on the next tick, after the player order is installed.
-                if let Some(job) = job { w.job = job; }
-            }
+            let assigned = if let Some(job) = job
+                && let Ok(mut w) = self.entities.get::<&mut Worker>(id)
+                && !self.eliminated.contains(&team)
+            {
+                w.job = job; w.timer = 0; w.manual = false;
+                true
+            } else { false };
+            if assigned { self.clear_orders([id]); } else { ordinary.push(id); }
+        }
+        ordinary
+    }
+
+    fn job_valid(&self, job: Job) -> bool {
+        match job {
+            Job::Idle => false,
+            Job::Mine(i) => self.deposits.get(i).is_some_and(|d| d.remaining != 0),
+            Job::Build(id) | Job::Deliver(id) => self.building(id)
+                .is_some_and(|b| (b.construction != 0) == matches!(job, Job::Build(_))),
         }
     }
 
-    fn job_point(&self, job: Job, pos: SimVec2) -> Option<SimVec2> {
+    fn job_key(&self, job: Job) -> Option<EconomicFlowKey> {
         match job {
             Job::Idle => None,
-            Job::Mine(i) => self.deposits.get(i).filter(|d| d.remaining != 0).map(|d| d.position),
-            Job::Build(id) | Job::Deliver(id) => {
-                let b = self.building(id)?;
-                if (b.construction != 0) != matches!(job, Job::Build(_)) { return None; }
-                let near = pos.clamp(b.min, b.max());
-                let center = (b.min + b.max()) / s!(2);
-                let delta = (near - center).normalize_or_zero();
-                Some(self.map.nearest_open(near + delta * s!(4)))
-            }
-        }
+            Job::Mine(i) => Some(EconomicFlowKey::Deposit(i)),
+            Job::Build(id) | Job::Deliver(id) => Some(EconomicFlowKey::Building(id)),
+        }.filter(|_| self.job_valid(job))
     }
 
     fn closest_building(&self, team: hecs::Entity, pos: SimVec2, pred: impl Fn(&Building) -> bool) -> Option<BuildingId> {
@@ -110,7 +119,7 @@ impl Game {
                 if !tasks.queue.is_empty() && !tasks.active_post().is_some_and(|p| p.phase == super::units::PostPhase::Hold) { continue; }
                 w.manual = false;
             }
-            if w.job == Job::Idle || self.job_point(w.job,pos).is_none() {
+            if !self.job_valid(w.job) {
                 w.job = if w.cargo > 0 {
                     self.closest_building(team,pos,|b| b.construction == 0 && matches!(b.kind, BuildingKind::Warehouse))
                         .or_else(|| self.closest_building(team,pos,|b| matches!(b.kind,BuildingKind::Headquarters)))
@@ -123,13 +132,18 @@ impl Game {
                 };
                 w.timer = 0;
             }
-            let Some(point) = self.job_point(w.job,pos) else {
+            let Some(key) = self.job_key(w.job) else {
+                self.clear_orders([id]);
                 *self.entities.get::<&mut Worker>(id).unwrap() = w;
                 continue;
             };
             let close = match w.job {
                 Job::Build(b) | Job::Deliver(b) => self.building(b).is_some_and(|b| pos.distance_squared(pos.clamp(b.min,b.max())) <= WORK_RANGE * WORK_RANGE),
-                _ => pos.distance_squared(point) <= WORK_RANGE * WORK_RANGE,
+                Job::Mine(i) => {
+                    let point = self.deposits[i].position;
+                    pos.distance_squared(point) <= WORK_RANGE * WORK_RANGE && self.map.can_see(pos, point)
+                }
+                Job::Idle => false,
             };
             if close {
                 self.clear_orders([id]);
@@ -155,10 +169,12 @@ impl Game {
                     Job::Idle => {}
                 }
             } else {
-                // A job persists across ticks. Reissue only when its destination changes.
-                let current = self.entities.get::<&super::Tasks>(id).unwrap().queue.back().and_then(|o| self.orders.get(o)).map(|o| o.destination);
-                if current.is_none_or(|p| p.distance_squared(point) > s!(144)) {
-                    self.order([id], point, false);
+                // The destination is a stable resource/building identity. Workers
+                // do not allocate orders or formations for repeated work trips.
+                let tasks = self.entities.query_one_mut::<&mut Tasks>(id).unwrap();
+                if tasks.economy != Some(key) {
+                    *tasks = Tasks::default();
+                    tasks.economy = Some(key);
                 }
             }
             *self.entities.get::<&mut Worker>(id).unwrap() = w;
@@ -169,6 +185,141 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workers_share_a_destination_without_military_orders() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(260, 160), remaining: 10000 });
+        let workers: Vec<_> = (0..32).map(|i| game.spawn_worker(
+            SimVec2::from_ints(40 + i % 8 * 5, 120 + i / 8 * 5), TeamMember(team))).collect();
+        game.update();
+        assert_eq!(game.economic_flow_stats().built, 1);
+        assert!(game.orders.is_empty() && game.flows.is_empty());
+        for id in workers {
+            assert_eq!(game.entities.get::<&Tasks>(id).unwrap().economy, Some(EconomicFlowKey::Deposit(0)));
+        }
+        assert_eq!(game.flow_batch_stats(), (0, 0));
+        for _ in 0..15 { game.update(); }
+        assert_eq!(game.economic_flow_stats().built, 1);
+    }
+
+    #[test]
+    fn economic_fields_are_reused_on_round_trips() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        assert!(game.place_building(team, SimVec2::from_ints(64, 64), BuildingKind::Warehouse));
+        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(125, 64), remaining: 1000 });
+        game.spawn_worker(SimVec2::from_ints(95, 64), TeamMember(team));
+        for _ in 0..480 { game.update(); }
+        let stats = game.economic_flow_stats();
+        assert!(game.resources(team) >= 40, "resources: {}", game.resources(team));
+        assert_eq!(stats.built, 2, "{stats:?}");
+        assert_eq!(stats.cached, 2);
+        assert!(stats.cache_hits > 0);
+        assert!(game.orders.is_empty());
+        assert_eq!(game.flow_batch_stats(), (0, 0));
+    }
+
+    #[test]
+    fn workers_deliver_from_all_four_sides() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        assert!(game.place_building(team, SimVec2::from_ints(160, 160), BuildingKind::Warehouse));
+        for (x, y) in [(100, 160), (220, 160), (160, 100), (160, 220)] {
+            let id = game.spawn_worker(SimVec2::from_ints(x, y), TeamMember(team));
+            game.entities.get::<&mut Worker>(id).unwrap().cargo = LOAD;
+        }
+        for _ in 0..120 { game.update(); }
+        assert_eq!(game.resources(team), 4 * LOAD);
+        assert_eq!(game.economic_flow_stats().built, 1);
+        assert!(game.orders.is_empty());
+    }
+
+    #[test]
+    fn worker_routes_around_a_wall_to_mine() {
+        use crate::map::Tile;
+        let mut game = Game::new(SimVec2::from_ints(256, 256));
+        let team = game.spawn_team();
+        game.map.fill_rect(SimVec2::from_ints(96, 0), SimVec2::from_ints(112, 128), Tile::Wall);
+        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(152, 64), remaining: 100 });
+        let worker = game.spawn_worker(SimVec2::from_ints(64, 64), TeamMember(team));
+        for _ in 0..350 {
+            game.update();
+            let pos = game.entities.get::<&Position>(worker).unwrap().0;
+            assert!(game.map.is_open(game.map.tiles.position_to_tile(pos)));
+        }
+        assert_eq!(game.entities.get::<&Worker>(worker).unwrap().cargo, LOAD);
+        assert_eq!(game.economic_flow_stats().built, 1);
+    }
+
+    #[test]
+    fn economic_commands_and_manual_orders_stay_separate() {
+        use super::super::Command;
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        let ore = SimVec2::from_ints(260, 160);
+        game.deposits.push(ResourceDeposit { position: ore, remaining: 1000 });
+        let worker = game.spawn_worker(SimVec2::from_ints(40, 100), TeamMember(team));
+        let soldier = game.spawn_unit(SimVec2::from_ints(40, 120), TeamMember(team));
+        game.queue_next_command(Command::Order { units: vec![worker, soldier], destination: ore, append: false }).unwrap();
+        game.update();
+        assert_eq!(game.entities.get::<&Tasks>(worker).unwrap().economy, Some(EconomicFlowKey::Deposit(0)));
+        assert_eq!(game.entities.get::<&Tasks>(soldier).unwrap().queue.len(), 1);
+        game.queue_next_command(Command::Order { units: vec![worker], destination: SimVec2::from_ints(40, 220), append: false }).unwrap();
+        game.update();
+        let tasks = game.entities.get::<&Tasks>(worker).unwrap();
+        assert!(tasks.economy.is_none() && tasks.queue.len() == 1);
+        assert!(game.entities.get::<&Worker>(worker).unwrap().manual);
+    }
+
+    #[test]
+    fn worker_navigation_is_deterministic_across_terrain_edits() {
+        use crate::map::Tile;
+        let setup = || {
+            let mut game = Game::new(SimVec2::from_ints(1024, 1024));
+            let team = game.spawn_team();
+            game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(800, 700), remaining: 10000 });
+            for y in 0..8 { game.spawn_worker(SimVec2::from_ints(100, 100 + y * 5), TeamMember(team)); }
+            game
+        };
+        let run = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
+            let mut game = setup();
+            let mut hashes = Vec::new();
+            for i in 0..50 {
+                if i == 2 || i == 20 {
+                    game.set_tile(SimVec2::from_ints(400, 400), if i == 2 { Tile::Wall } else { Tile::Open });
+                }
+                game.update();
+                hashes.push(game.state_hash());
+                assert!(game.economic_flow_stats().last_pops <= 8192);
+            }
+            assert_eq!(game.economic_flow_stats().built, 2);
+            hashes
+        });
+        assert_eq!(run(1), run(4));
+    }
+
+    /// Reproducible worker-only workload. Run with:
+    /// cargo test --lib worker_pathfinding_profile -- --ignored --nocapture
+    #[test]
+    #[ignore = "performance fixture"]
+    fn worker_pathfinding_profile() {
+        use crate::profiler::Profiler;
+        let mut game = Game::new(SimVec2::from_ints(1920, 1080));
+        let team = game.spawn_team();
+        for (x, y) in [(300, 240), (900, 240), (300, 720), (900, 720)] {
+            assert!(game.place_building(team, SimVec2::from_ints(x - 80, y), BuildingKind::Warehouse));
+            game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(x, y), remaining: 10000 });
+            for i in 0..16 { game.spawn_worker(SimVec2::from_ints(x - 50 + (i % 4) * 5, y - 10 + (i / 4) * 5), TeamMember(team)); }
+        }
+        let mut p = Profiler::new();
+        for _ in 0..240 { p.measure_tick(|| game.update()); }
+        eprintln!("64 workers, 4 deposits, 4 warehouses, 240 ticks: {}", p.get_stats());
+        eprintln!("Resources: {}, military batches/waits: {:?}", game.resources(team), game.flow_batch_stats());
+        eprintln!("Economic flows: {:?}", game.economic_flow_stats());
+        for (name, profile) in game.take_profilers() { eprintln!("{name}: {}", profile.get_stats()); }
+    }
+
     #[test]
     fn workers_extract_deplete_and_deliver() {
         let mut game = Game::new(SimVec2::from_ints(320,320));

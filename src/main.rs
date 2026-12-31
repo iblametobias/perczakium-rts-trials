@@ -139,6 +139,7 @@ async fn main() {
             );
             eprintln!("update\n{}\n", perf);
 
+            eprintln!("Economic flows: {:?}", scene.game.economic_flow_stats());
             for (name, p) in scene.game.take_profilers().into_iter() {
                 eprintln!("{name}\n{}\n", p.get_stats());
             }
