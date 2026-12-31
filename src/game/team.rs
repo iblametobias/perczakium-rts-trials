@@ -1,6 +1,7 @@
 //! Team entities own resources and match participation.
 use hecs::Entity;
-use super::Game;
+use super::{Game, Building, BuildingKind, Construction, Worker};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TeamMember(pub hecs::Entity);
@@ -21,6 +22,26 @@ impl Game {
     }
 
     pub(super) fn is_eliminated(&self, team: hecs::Entity) -> bool { self.entities.satisfies::<&Eliminated>(team) }
+
+    pub(super) fn eliminate_team(&mut self, team: Entity) {
+        self.entities.insert_one(team, Eliminated).unwrap();
+        for (member, tasks, rotation) in self.entities.query_mut::<(&TeamMember, &mut super::Tasks, &mut super::Rotation)>() {
+            if member.0 == team { *tasks = Default::default(); rotation.aim = None; }
+        }
+    }
+
+    /// Before constructing an HQ, a player depends on the starting worker.
+    /// A completed HQ can train replacements; an unfinished one cannot.
+    pub(super) fn eliminate_stranded_teams(&mut self) {
+        let mut active: Vec<_> = self.entities.query::<(Entity, &Participant, Option<&Eliminated>)>().iter()
+            .filter_map(|(id, _, eliminated)| eliminated.is_none().then_some(id)).collect();
+        if active.is_empty() { return; }
+        active.sort_unstable();
+        let mut supported: BTreeSet<_> = self.entities.query::<(&TeamMember, &Worker)>().iter().map(|(t, _)| t.0).collect();
+        supported.extend(self.entities.query::<(&TeamMember, &Building, &Construction)>().iter()
+            .filter_map(|(t, b, c)| (matches!(b.kind, BuildingKind::Headquarters) && c.0 == 0).then_some(t.0)));
+        for team in active { if !supported.contains(&team) { self.eliminate_team(team); } }
+    }
 
     fn match_status(&self) -> (bool, Option<hecs::Entity>) {
         let (mut total, mut active, mut winner) = (0, 0, None);

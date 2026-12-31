@@ -3,7 +3,7 @@
 use crate::{
     game::{
         Attack, BuildingType, Collider, Command, Game, Health, KineticBody, Mass, Position, PreviousPosition,
-        Ranged, Resistance, Rotation, Tasks, TeamMember, Thrust, Unit, Velocity, Weapons,
+        Ranged, Resistance, Rotation, Tasks, TeamMember, Thrust, Unit, Velocity, VisionRange, Weapons,
     },
     map::Tile,
     s,
@@ -48,6 +48,7 @@ pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityB
     builder
         .add(Unit)
         .add(crate::game::UnitKind::Infantry)
+        .add(VisionRange(crate::game::UnitKind::Infantry.vision_range()))
         .add_bundle(KineticBody {
             c_position: Position(pos),
             p_position: PreviousPosition(pos),
@@ -167,13 +168,19 @@ impl TestWorld {
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
         if !start_with_units { crate::game::terrain::generate(&mut game.map, seed, &spawns[..players]); }
-        for &team in &teams[..players] { game.set_starting_resources(team, 250); }
+        for &team in &teams[..players] {
+            game.set_starting_resources(team, 250);
+            if !start_with_units { game.entities.insert_one(team, crate::game::Participant).unwrap(); }
+        }
         let count = if start_with_units { config.units_per_team.max(0) } else { 0 };
         game.building_unit_cap = 2 * config.units_per_team.max(1) as u32;
         let width = count.isqrt().max(1);
         let height = count / width;
         let block_center = if count == 0 { SimVec2::ZERO } else { SimVec2::from_ints(width - 1, height - 1) * UNIT_SPACING / s!(2) };
         let units = std::array::from_fn(|team| {
+            if !start_with_units {
+                return if team < players { vec![game.spawn_worker(spawns[team], TeamMember(teams[team]))] } else { Vec::new() };
+            }
             (0..count)
                 .map(|i| {
                     let position = SimVec2::from_ints(i % width, i / width) * UNIT_SPACING
@@ -188,21 +195,12 @@ impl TestWorld {
         let warehouse = BuildingType::Warehouse.kind(game.building_unit_cap);
         let producer = BuildingType::Producer.kind(game.building_unit_cap);
         let margin = SimScalar::strict_from_num(24);
-        for (team, spawn) in teams.into_iter().zip(spawns).take(players) {
+        for (team, spawn) in teams.into_iter().zip(spawns).take(if start_with_units { players } else { 0 }) {
             let x = if spawn.x < border.x / s!(2) {
                 (spawn.x - block_center.x - margin).max(margin)
             } else {
                 (spawn.x + block_center.x + margin).min(border.x - margin)
             };
-            if !start_with_units {
-                let main = spawn;
-                let side = if spawn.x < border.x / s!(2) { s!(1) } else { s!(-1) };
-                assert!(game.place_building(team, main, BuildingType::Headquarters.kind(game.building_unit_cap)), "HQ spawn blocked");
-                for (dy, kind) in [(-margin, warehouse), (margin, producer)] {
-                    assert!(game.place_building(team, SimVec2::new(spawn.x + side * s!(56), spawn.y + dy), kind), "base spawn blocked");
-                }
-                continue;
-            }
             for (dy, kind) in [(-margin, warehouse), (margin, producer)] {
                 // left out if a wall is in the way
                 game.place_building(team, SimVec2::new(x, spawn.y + dy), kind);
@@ -264,7 +262,10 @@ mod tests {
         let c = TestWorld::with_players(config, 2, 54321);
         assert_eq!(a.game.state_hash(), b.game.state_hash());
         assert_ne!(a.game.state_hash(), c.game.state_hash());
-        assert_eq!(a.game.buildings().len(), 6);
+        assert_eq!(a.game.buildings().len(), 0);
+        assert_eq!(a.game.entities.query::<&crate::game::Worker>().iter().count(), 2);
+        for &team in &a.teams[..2] { assert!(a.game.is_active(team)); }
+        assert!(!a.game.match_finished());
         for &team in &a.teams[2..] {
             assert_eq!(a.game.resources(team), 0);
             assert!(!a.game.is_active(team));
@@ -273,14 +274,26 @@ mod tests {
     }
 
     #[test]
-    fn normal_matches_start_with_no_units_or_opening_orders() {
+    fn normal_matches_start_with_one_worker_and_no_buildings() {
         let mut world = TestWorld::new(Config::default());
-        assert!(world.units.iter().all(Vec::is_empty));
-        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), 0);
-        assert_eq!(world.game.buildings().len(), TEAM_COUNT * 3);
+        assert!(world.units.iter().all(|units| units.len() == 1));
+        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), TEAM_COUNT);
+        assert_eq!(world.game.entities.query::<&crate::game::Worker>().iter().count(), TEAM_COUNT);
+        assert_eq!(world.game.buildings().len(), 0);
         assert_eq!(world.game.building_unit_cap, 800);
         for team in world.teams { assert_eq!(world.game.resources(team), 250); }
         for _ in 0..50 { world.game.update(); }
-        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), 0);
+        assert_eq!(world.game.entities.query::<&Unit>().iter().count(), TEAM_COUNT);
+        assert!(!world.game.match_finished());
     }
+
+    #[test]
+    fn losing_only_worker_before_hq_eliminates_player() {
+        let mut world = TestWorld::with_players(Config::default(), 2, 12345);
+        world.game.entities.despawn(world.units[0][0]).unwrap();
+        world.game.update();
+        assert_eq!(world.game.winner(), Some(world.teams[1]));
+        assert!(!world.game.is_active(world.teams[0]));
+    }
+
 }

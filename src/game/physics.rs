@@ -122,6 +122,7 @@ impl Game {
                     let post = tasks.active_post();
                     let task = match post {
                         _ if tasks.engaged => SimVec2::ZERO,
+                        _ if tasks.pursuit.is_some() => tasks.pursuit.unwrap(),
                         _ if tasks.hold.is_some() => {
                             let target = tasks.hold.unwrap();
                             if pos.0.distance_squared(target) <= s!(0.25) { SimVec2::ZERO }
@@ -168,6 +169,7 @@ impl Game {
                         div(thrust.0, drag.0),
                         group,
                         docking,
+                        tasks.combat_target,
                     );
 
                     if let Some(post) = post
@@ -200,7 +202,7 @@ impl Game {
                     }
 
                     let speed = div(thrust.0, drag.0);
-                    let pace = tasks.following.and_then(|id| orders.get(&id)).map_or(speed, |o| o.pace.min(speed));
+                    let pace = if tasks.combat_target.is_some() { speed } else { tasks.following.and_then(|id| orders.get(&id)).map_or(speed, |o| o.pace.min(speed)) };
                     let task = task * div(pace, speed)
                         / s!(1.0).strict_add(
                             BLOCKED_BACKOFF.strict_mul(SimScalar::strict_from_num(blockers)),
@@ -358,12 +360,13 @@ fn avoidance(
     max_speed: SimScalar,
     group: Option<OrderId>,
     docking: bool,
+    combat_target: Option<hecs::Entity>,
 ) -> (SimVec2, u32) {
     let mut sum = SimVec2::ZERO;
     let mut blockers = 0u32;
 
     grid.for_each_near(pos, AVOID_VIEW_RANGE, |other| {
-        if other.entity == this {
+        if other.entity == this || combat_target == Some(other.entity) {
             return;
         }
 

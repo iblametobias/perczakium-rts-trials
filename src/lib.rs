@@ -11,3 +11,5 @@ pub mod update_manager;
 pub mod presentation;
 pub mod profiler;
 pub mod sim_math;
+
+pub mod keybinds;

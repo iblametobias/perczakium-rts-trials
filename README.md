@@ -2,7 +2,9 @@
 
 | Key / Input | Action |
 |---|---|
-| `1`/`2`/`3`/`4` | Control a team (switching clears the selection) |
+| `Alt+1`–`Alt+4` | Control a team (switching clears the selection) |
+| `Ctrl+1`–`Ctrl+9` | Store the selected units/buildings in a team-local control group |
+| `1`–`9` | Recall a stored control group; dead entities are skipped |
 | `0` | Stop controlling a team |
 | `Left Click` / drag | Inspect a unit or building, or box-select units only |
 | Double-click a friendly unit or building | Select all friendly entities of the same type visible on screen |
@@ -12,21 +14,35 @@
 | `Shift` + select | Add to the selection |
 | `Ctrl` + select | Remove from the selection |
 | `Right Click` | Move units, attack clicked enemy, or set selected producers’ rally point |
-| Hold `A` + either mouse button | Attack-move (engage enemies in range, then continue) |
+| Press `A`, then right-click | Attack-move (pursue visible enemies, then continue) |
 | `Delete` | Delete selected owned buildings (deleting HQ forfeits the match) |
 | `Shift` + `Right Click` | Queue the order after the current ones |
 | `E` | Clear the queue and stop |
 | `H` | Hold current position (workers suspend work) |
-| Hold `R` + right click | Attack-patrol between the starting centroid and destination |
+| Press `R`, then right-click | Attack-patrol between the starting centroid and destination |
 | Cancel queue / Ctrl + click | Cancel last 1 / up to 10 tasks per selected building and refund their cost |
 | `F1` | Cycle team targets (sandbox only) |
 | `F3` | Toggle debug stats |
 | `B` (hold) | Build walls under the cursor (sandbox only) |
 | `V` (hold) | Erase walls under the cursor (sandbox only) |
-| `G` / `P` / `T` | Choose Warehouse / Producer / Tower (also in the building palette) |
+| `Q` / `G` / `P` / `T` | Choose HQ / Warehouse / Producer / Tower (also in the building palette) |
 | Left click in placement mode | Place the selected building |
 | Right click / Escape in placement mode | Cancel placement |
-| `Escape`/`Quit` | Exit and print profiler statistics |
+| `Escape`/`Quit` | Cancel a pending sequence or exit and print profiler statistics |
+
+## Keybind configuration
+
+Both clients load `keybinds.json` from their working directory (compiled defaults are used if the file is absent). Restart the native client or reload the browser page after editing. The table above lists defaults.
+
+```json
+{
+  "attack_move": [["A"], ["RMB"]],
+  "attack_move_queue": [["A"], ["SHIFT", "RMB"]],
+  "bind_group_1": [["CTRL", "1"]]
+}
+```
+
+Each action maps to one or two unordered key chords. Press and release A, then RMB, to attack-move. If a standalone chord also starts a sequence, both the action and the waiting state activate. A second matching chord takes priority over its standalone action. A nonmatching chord clears the prefix and is processed normally (A then LMB selects normally, not attack-move). Modifier presses alone do not consume the prefix; a held modifier is part of the next chord. The matcher has no timeout. Escape and changing input contexts cancel waiting. Held camera and painting controls remain continuous. Touch tools remain direct commands.
 
 ## Multiplayer
 
@@ -50,15 +66,15 @@ Everyone needs the same build. Each player controls one team. Debug wall editing
 
 ## Buildings
 
-Each participating team starts with 250 resources, a Headquarters, Warehouse and Producer, and no units. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Deposits hold 400–800 resources; starter deposits hold 600. Workers prioritize unfinished buildings when not carrying resources. Right-click a deposit or blueprint to assign a worker.
+Each participating team starts with 250 resources, one worker and no buildings. Place the free HQ blueprint with Q or the HQ button to begin construction. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Deposits hold 400–800 resources; starter deposits hold 600. Workers prioritize unfinished buildings when not carrying resources or when no completed drop-off exists. Right-click a deposit or blueprint to assign a worker.
 
 Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains infantry, scouts, heavy infantry and ranged units, researches +50% speed for future infantry, scouts, heavy and ranged units (180, 15 s) and unlocks cannon production (250, 20 s). Both upgrades apply to the entire team, including future producers. Each research task can only be pending once per team. Existing units, cannons and workers retain their original speed. Cannons cost 600 and take 12 s. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Cancel removes the most recently queued task per selected building and refunds its full cost, even if it is currently active. Ctrl-click cancels up to ten per building. Destroying a building does not refund its queue. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
 
 A Tower (150 resources, 9 worker-seconds) has 650 HP and automatically deals 18 damage once per second to the nearest visible hostile unit within 80 units of its footprint. It does not attack buildings or fire during construction.
 
-Choose a team, then a building in the palette or press G/P/T. The green or red preview reflects affordability and the tile-aligned 4×4 footprint. Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
+Choose a team, then a building in the palette or press Q/G/P/T. The green or red preview reflects availability, affordability and the tile-aligned footprint (8×8 for HQ, 4×4 otherwise). Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
-The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. It cannot be purchased. Losing it eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
+The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. One HQ blueprint per team is free and takes 8 worker-seconds to build. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
 
 Right-click with producers selected to set their rally points. Newly produced units automatically move there, sharing a formation and flow field with other producers at that destination. Cannons have 100 HP, a 3 s reload and 35 nominal damage at one tile. Splash follows inverse-square falloff out to approximately 4.24 tiles. It damages enemies only, including buildings.
 
@@ -129,7 +145,7 @@ cargo run --release --bin web
 
 Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, per-team population cap presets (200 to 5000), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
 
-Browser controls: `1`-`4` control a team, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, Hold A and left- or right-click attack-moves, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `H` holds position, hold R and right-click to patrol, and in sandbox mode only `F1` cycles team targets, `B` builds walls, `V` erases walls; arrow keys, screen edges and middle-drag pan, and the wheel zooms.
+Browser controls: Alt+1–4 control a team, Ctrl+1–9 stores a group, 1–9 recalls it, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, press A, then right-click to attack-move, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `H` holds position, press R, then right-click to patrol, and in sandbox mode only `F1` cycles team targets, `B` builds walls, `V` erases walls; arrow keys, screen edges and middle-drag pan, and the wheel zooms.
 
 Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Patrol` (tap a destination); `Wall` and `Erase` are available in sandbox mode. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
 
@@ -143,7 +159,7 @@ Binding to `0.0.0.0` exposes the command API to the network. Use it only on a tr
 
 ## Defaults
 
-- 4 teams, each with no units, 250 resources, an HQ, a Warehouse and a Producer.
+- 4 teams, each with one worker, 250 resources and no buildings.
 - 20 simulation ticks per second.
 - Map size: 1920 × 1080.
 - Profiler displayed during simulation.

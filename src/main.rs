@@ -1,4 +1,4 @@
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::{collections::{BTreeMap, BTreeSet}, net::{SocketAddr, ToSocketAddrs}};
 
 use macroquad::{color::colors, input, math::{Rect, Vec2}, shapes, text};
 use perczakium_rts_trials::{
@@ -6,6 +6,7 @@ use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
     game::{BuildingTask, BuildingType, Command, Game, Health, Renderer, Weapons},
     map::Tile,
+    keybinds::Keybinds,
     net::{Client, DEFAULT_PORT, Server},
     presentation::{to_screen, to_sim},
     selection::{SelectMode, Selection, SelectionHit},
@@ -55,6 +56,62 @@ fn issue(net: &mut Option<Client>, game: &mut Game, command: Command) {
     }
 }
 
+// Translate device input to logical key names; command bindings live in keybinds.json.
+fn key_name(key: input::KeyCode) -> String {
+    let name = format!("{key:?}");
+    match name.as_str() {
+        "LeftControl" | "RightControl" => "CTRL".into(),
+        "LeftShift" | "RightShift" => "SHIFT".into(),
+        "LeftAlt" | "RightAlt" => "ALT".into(),
+        "LeftSuper" | "RightSuper" => "META".into(),
+        _ => name.strip_prefix("Key").filter(|s| s.len() == 1).unwrap_or(&name).to_ascii_uppercase(),
+    }
+}
+
+fn modifier(key: &str) -> bool { matches!(key, "CTRL" | "SHIFT" | "ALT" | "META") }
+
+struct InputFrame {
+    actions: Vec<String>,
+    down: BTreeSet<String>,
+    cancelled_prefix: bool,
+    select_button: Option<input::MouseButton>,
+}
+impl InputFrame {
+    fn has(&self, action: &str) -> bool { self.actions.iter().any(|a| a == action) }
+    fn select(&self) -> bool { ["select", "select_add", "select_remove", "select_remove_shift"].iter().any(|a| self.has(a)) }
+}
+
+fn read_input(bindings: &mut Keybinds) -> InputFrame {
+    let mut down: BTreeSet<_> = input::get_keys_down().into_iter().map(key_name).collect();
+    let mut pressed: Vec<_> = input::get_keys_pressed().into_iter().map(key_name).filter(|k| !modifier(k)).collect();
+    // Keyboard prefixes precede button presses in a single render frame.
+    pressed.sort_unstable();
+    for (button, name) in [(input::MouseButton::Left, "LMB"), (input::MouseButton::Right, "RMB"), (input::MouseButton::Middle, "MMB")] {
+        if input::is_mouse_button_down(button) { down.insert(name.into()); }
+        if input::is_mouse_button_pressed(button) { pressed.push(name.into()); }
+    }
+    let mut actions = Vec::new();
+    let mut cancelled_prefix = false;
+    let mut select_button = None;
+    let mut seen = BTreeSet::new();
+    for key in pressed {
+        let chord = bindings.event_chord(&key, &down);
+        if !seen.insert(chord.clone()) { continue; }
+        let waiting = bindings.waiting();
+        if let Some(action) = bindings.press(chord) {
+            if action == "cancel" && waiting { cancelled_prefix = true; }
+            if action.starts_with("select") {
+                select_button = match key.as_str() {
+                    "LMB" => Some(input::MouseButton::Left), "RMB" => Some(input::MouseButton::Right),
+                    "MMB" => Some(input::MouseButton::Middle), _ => None,
+                };
+            }
+            actions.push(action);
+        }
+    }
+    InputFrame { actions, down, cancelled_prefix, select_button }
+}
+
 #[macroquad::main("RTS Trials")]
 async fn main() {
     input::prevent_quit();
@@ -68,13 +125,17 @@ async fn main() {
         Err(error) => return eprintln!("{error}"),
     };
 
+    let mut bindings = match Keybinds::load() {
+        Ok(bindings) => bindings,
+        Err(error) => return eprintln!("keybinds.json: {error}"),
+    };
     let mut config = Config::default();
     let mut player = None;
     let mut players = 4;
     let mut seed = perczakium_rts_trials::example::fresh_seed();
     if let Some(client) = &mut net {
         loop {
-            if input::is_quit_requested() | input::is_key_pressed(input::KeyCode::Escape) {
+            if input::is_quit_requested() || read_input(&mut bindings).has("cancel") {
                 return;
             }
             if let Err(error) = client.poll().and_then(|()| client.flush()) {
@@ -113,43 +174,35 @@ async fn main() {
     let mut placement = None;
     let mut last_click: Option<(f64, SelectionHit, Vec2)> = None;
     let mut pan_last: Option<Vec2> = None;
-    let mut attack_mode = false;
+    let mut groups = BTreeMap::<(usize, usize), (BTreeSet<hecs::Entity>, BTreeSet<hecs::Entity>)>::new();
+    let mut select_mode = SelectMode::Replace;
+    let mut selection_button = None;
     let mut debug = false;
 
     loop {
         display_size = macroquad::miniquad::window::screen_size().into();
 
-        let cancel = input::is_key_pressed(input::KeyCode::Escape) && (placement.is_some() || attack_mode);
-        attack_mode = !cancel && placement.is_none() && input::is_key_down(input::KeyCode::A);
-        if input::is_key_pressed(input::KeyCode::F3) { debug = !debug; }
-        if cancel { placement = None; }
-        if input::is_quit_requested() || (input::is_key_pressed(input::KeyCode::Escape) && !cancel) {
+        let frame = read_input(&mut bindings);
+        let cancel = frame.has("cancel") && (placement.is_some() || frame.cancelled_prefix);
+        if frame.has("debug") { debug = !debug; }
+        if cancel { placement = None; bindings.reset(); }
+        if input::is_quit_requested() || (frame.has("cancel") && !cancel) {
             let perf = update_manager.take_profiler().get_stats();
-
             eprintln!("update\n{}\n", perf);
             eprintln!("Economic flows: {:?}", scene.game.economic_flow_stats());
-            for (name, p) in scene.game.take_profilers().into_iter() {
-                eprintln!("{name}\n{}\n", p.get_stats());
-            }
-
+            for (name, p) in scene.game.take_profilers() { eprintln!("{name}\n{}\n", p.get_stats()); }
             break;
         }
 
-        if input::is_key_pressed(input::KeyCode::F11) | input::is_key_pressed(input::KeyCode::F) {
-            fullscreen = !fullscreen; // `fullscreen.toggle()`
+        if frame.has("fullscreen") || frame.has("fullscreen_alt") {
+            fullscreen = !fullscreen;
             macroquad::miniquad::window::set_fullscreen(fullscreen);
         }
 
-        // 1-4 take control of a team, 0 lets go
-        for (key, team) in [
-            (input::KeyCode::Key1, Some(0)),
-            (input::KeyCode::Key2, Some(1)),
-            (input::KeyCode::Key3, Some(2)),
-            (input::KeyCode::Key4, Some(3)),
-            (input::KeyCode::Key0, None),
-        ] {
-            if player.is_none() && input::is_key_pressed(key) && currently_selected != team {
+        for (action, team) in [("team_1", Some(0)), ("team_2", Some(1)), ("team_3", Some(2)), ("team_4", Some(3)), ("observe", None)] {
+            if player.is_none() && frame.has(action) && currently_selected != team {
                 currently_selected = team;
+                bindings.reset();
                 selection.clear();
                 placement = None;
                 last_click = None;
@@ -160,7 +213,7 @@ async fn main() {
             net_error = net.as_mut().and_then(|client| client.poll().err());
         }
 
-        if sandbox && input::is_key_pressed(input::KeyCode::F1) {
+        if sandbox && frame.has("cycle") {
             scene.cycle_tasks();
         }
 
@@ -173,17 +226,19 @@ async fn main() {
         let over_unit_ui = placement.is_none() && selection.units.len() == 1 && unit_panel.contains(mouse);
         let over_build_ui = currently_selected.is_some() && (over_task_ui || over_unit_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
         if currently_selected.is_some() && !cancel {
-            for (key, kind) in [(input::KeyCode::G, BuildingType::Warehouse), (input::KeyCode::P, BuildingType::Producer), (input::KeyCode::T, BuildingType::Tower)] {
-                if input::is_key_pressed(key) {
+            for (action, kind) in [("build_warehouse", BuildingType::Warehouse), ("build_producer", BuildingType::Producer), ("build_tower", BuildingType::Tower), ("build_hq", BuildingType::Headquarters)] {
+                if frame.has(action) {
                     placement = Some(kind);
+                    bindings.reset();
                     selection.cancel_drag();
                     last_click = None;
                 }
             }
-            if input::is_mouse_button_pressed(input::MouseButton::Left) {
+            if frame.select() {
                 for &(rect, kind) in &buttons {
                     if rect.contains(mouse) && kind.is_some() {
                         placement = if placement == kind { None } else { kind };
+                        bindings.reset();
                         selection.cancel_drag();
                         last_click = None;
                     }
@@ -193,14 +248,14 @@ async fn main() {
 
         // A persistent RTS camera, with screen-space pan speed and cursor-anchored zoom.
         let mut direction = Vec2::ZERO;
-        if input::is_key_down(input::KeyCode::Left) { direction.x -= 1.0; }
-        if input::is_key_down(input::KeyCode::Right) { direction.x += 1.0; }
-        if input::is_key_down(input::KeyCode::Up) { direction.y -= 1.0; }
-        if input::is_key_down(input::KeyCode::Down) { direction.y += 1.0; }
-        if input::is_mouse_button_pressed(input::MouseButton::Middle) && !over_build_ui {
+        if bindings.held("pan_left", &frame.down) { direction.x -= 1.0; }
+        if bindings.held("pan_right", &frame.down) { direction.x += 1.0; }
+        if bindings.held("pan_up", &frame.down) { direction.y -= 1.0; }
+        if bindings.held("pan_down", &frame.down) { direction.y += 1.0; }
+        if frame.has("pan") && !over_build_ui {
             pan_last = Some(mouse);
         }
-        if !input::is_mouse_button_down(input::MouseButton::Middle) { pan_last = None; }
+        if !bindings.held("pan", &frame.down) { pan_last = None; }
         if let Some(last) = pan_last {
             camera.position -= (mouse - last) / camera.zoom;
             pan_last = Some(mouse);
@@ -223,11 +278,8 @@ async fn main() {
         camera.constrain(map_border, display_size);
 
         // hold B to build walls, V to erase them
-        for (key, tile) in [
-            (input::KeyCode::B, Tile::Wall),
-            (input::KeyCode::V, Tile::Open),
-        ] {
-            if sandbox && placement.is_none() && !over_build_ui && input::is_key_down(key) {
+        for (action, tile) in [("paint", Tile::Wall), ("erase", Tile::Open)] {
+            if sandbox && placement.is_none() && !over_build_ui && bindings.held(action, &frame.down) {
                 let position = to_sim(camera.to_world_position(input::mouse_position().into()));
                 issue(
                     &mut net,
@@ -252,24 +304,37 @@ async fn main() {
             let team = scene.teams[selected];
             let mouse = Vec2::from(input::mouse_position());
             let world = camera.to_world_position(mouse);
-            let shift = input::is_key_down(input::KeyCode::LeftShift)
-                || input::is_key_down(input::KeyCode::RightShift);
-            let ctrl = input::is_key_down(input::KeyCode::LeftControl)
-                || input::is_key_down(input::KeyCode::RightControl);
+            let ctrl = frame.has("select_remove") || frame.has("select_remove_shift");
+            let order = ["attack_move", "attack_move_queue", "patrol", "patrol_queue", "order", "order_queue"]
+                .into_iter().find(|action| frame.has(action));
+            let shift = order.is_some_and(|action| action.ends_with("_queue"));
+            for action in &frame.actions {
+                if let Some(group) = action.strip_prefix("bind_group_").and_then(|n| n.parse::<usize>().ok()) {
+                    groups.insert((selected, group), (selection.units.clone(), selection.buildings.clone()));
+                } else if let Some(group) = action.strip_prefix("recall_group_").and_then(|n| n.parse::<usize>().ok()) {
+                    if let Some((units, buildings)) = groups.get(&(selected, group)) {
+                        selection.clear();
+                        selection.units = units.clone();
+                        selection.buildings = buildings.clone();
+                        selection.retain_alive(&scene.game);
+                        last_click = None;
+                    }
+                }
+            }
 
-            if input::is_key_pressed(input::KeyCode::Delete) && !selection.buildings.is_empty() {
+            if frame.has("delete") && !selection.buildings.is_empty() {
                 issue(&mut net, &mut scene.game, Command::DeleteBuildings { team, buildings: selection.buildings.iter().copied().collect() });
             }
             if let Some(kind) = placement {
-                if input::is_mouse_button_pressed(input::MouseButton::Right) {
+                if order.is_some() {
                     placement = None;
-                } else if !over_build_ui && input::is_mouse_button_pressed(input::MouseButton::Left) {
+                } else if !over_build_ui && frame.select() {
                     let center = to_sim(world);
-                    if scene.game.resources(team) >= kind.cost() && scene.game.can_place_building(center) {
+                    if scene.game.building_available(team, kind) && scene.game.can_place_building_kind(center, kind) {
                         issue(&mut net, &mut scene.game, Command::PlaceBuilding { team, center, kind });
                     }
                 }
-            } else if over_task_ui && input::is_mouse_button_pressed(input::MouseButton::Left) {
+            } else if over_task_ui && frame.select() {
                 let buildings: Vec<_> = selection.buildings.iter().copied().collect();
                 if task_buttons.last().is_some_and(|(r,_)| r.contains(mouse)) {
                     issue(&mut net, &mut scene.game, Command::CancelBuildingTasks { team, buildings, count: if ctrl { 10 } else { 1 } });
@@ -280,18 +345,15 @@ async fn main() {
                     });
                 }
             } else if !over_build_ui && !cancel && pan_last.is_none() {
-                if input::is_mouse_button_pressed(input::MouseButton::Left) && !attack_mode {
+                if frame.select() {
+                    select_mode = if frame.has("select_remove") || frame.has("select_remove_shift") { SelectMode::Remove }
+                        else if frame.has("select_add") { SelectMode::Add } else { SelectMode::Replace };
                     selection.press(mouse, world);
+                    selection_button = frame.select_button;
                 }
-                if input::is_mouse_button_released(input::MouseButton::Left) && !attack_mode {
-                    let mode = if ctrl {
-                        SelectMode::Remove
-                    } else if shift {
-                        SelectMode::Add
-                    } else {
-                        SelectMode::Replace
-                    };
-
+                if selection_button.is_some_and(input::is_mouse_button_released) || (frame.select() && selection_button.is_none()) {
+                    selection_button = None;
+                    let mode = select_mode;
                     let hit = selection.release(&mut scene.game, team, mouse, world, camera.zoom, mode);
                     let now = macroquad::time::get_time();
                     if let Some(unit) = hit {
@@ -305,33 +367,33 @@ async fn main() {
                         }
                     } else { last_click = None; }
                 }
-                if input::is_mouse_button_pressed(input::MouseButton::Right) || (attack_mode && input::is_mouse_button_pressed(input::MouseButton::Left)) {
+                if let Some(order) = order {
                     selection.cancel_drag();
                     let units = selection.recipients(&mut scene.game, team);
                     let destination = to_sim(world);
                     if !units.is_empty() {
-                        let command = if input::is_key_down(input::KeyCode::R) {
-                            Command::Patrol { units, destination }
-                        } else if attack_mode {
+                        let command = if order.starts_with("attack_move") {
                             Command::AttackMove { units, destination, append: shift }
-                        } else if let Some(target) = scene.game.attack_target_at(team, destination, perczakium_rts_trials::presentation::to_sim_scalar(6.0 / camera.zoom)) {
+                        } else if order.starts_with("patrol") {
+                            Command::Patrol { units, destination }
+                        } else if let Some(target) = scene.game.attack_target_at(team, destination, perczakium_rts_trials::presentation::to_sim_scalar(12.0 / camera.zoom)) {
                             Command::AttackTarget { units, target, append: shift }
                         } else { Command::Order { units, destination, append: shift } };
                         issue(&mut net, &mut scene.game, command);
                     } else if !selection.buildings.is_empty() {
                         issue(&mut net, &mut scene.game, Command::Rally { team, buildings: selection.buildings.iter().copied().collect(), destination });
                     }
-                    attack_mode = false;
                 }
-                if input::is_key_pressed(input::KeyCode::H) {
+                if frame.has("hold") {
                     let units = selection.recipients(&mut scene.game, team);
                     if !units.is_empty() { issue(&mut net, &mut scene.game, Command::HoldPosition { units }); }
                 }
-                if input::is_key_pressed(input::KeyCode::E) {
+                if frame.has("stop") {
                     let units = selection.recipients(&mut scene.game, team);
                     if !units.is_empty() { issue(&mut net, &mut scene.game, Command::ClearOrders { units }); }
                 }
-            } else if input::is_mouse_button_released(input::MouseButton::Left) {
+            } else if selection_button.is_some_and(input::is_mouse_button_released) {
+                selection_button = None;
                 selection.cancel_drag();
             }
         }
@@ -362,7 +424,7 @@ async fn main() {
             if let Some(kind) = placement {
                 if !over_build_ui {
                     let center = to_sim(camera.to_world_position(mouse));
-                    renderer.placement_preview(&scene.game, &camera, center, kind, scene.game.resources(scene.teams[currently_selected.unwrap()]) >= kind.cost());
+                    renderer.placement_preview(&scene.game, &camera, center, kind, scene.game.building_available(scene.teams[currently_selected.unwrap()], kind));
                 }
             }
             draw_build_buttons(&buttons, placement);
@@ -410,7 +472,7 @@ async fn main() {
         }
 
         if debug { update_manager.draw_profiler(); }
-        if attack_mode { text::draw_text("Attack move: left or right click destination", 12.0, 90.0, 22.0, colors::YELLOW); }
+        if bindings.waiting() { text::draw_text(&format!("{} · waiting for next input", bindings.prefix()), 12.0, 90.0, 22.0, colors::YELLOW); }
         if scene.game.match_finished() {
             let label = scene.game.winner().and_then(|winner| scene.teams.iter().position(|&t| t == winner))
                 .map_or_else(|| "Draw".to_owned(), |winner| format!("Team {} wins", winner + 1));
@@ -437,7 +499,7 @@ fn build_buttons(display: Vec2) -> [(Rect, Option<BuildingType>); 9] {
     std::array::from_fn(|i| {
         let x = display.x - (3 - i % 3) as f32 * w;
         let y = display.y - (3 - i / 3) as f32 * h;
-        (Rect::new(x,y,w-2.0,h-2.0), match i { 0 => Some(BuildingType::Warehouse), 1 => Some(BuildingType::Producer), 2 => Some(BuildingType::Tower), _ => None })
+        (Rect::new(x,y,w-2.0,h-2.0), match i { 0 => Some(BuildingType::Warehouse), 1 => Some(BuildingType::Producer), 2 => Some(BuildingType::Tower), 3 => Some(BuildingType::Headquarters), _ => None })
     })
 }
 
@@ -459,7 +521,7 @@ fn draw_build_buttons(buttons: &[(Rect, Option<BuildingType>)], placement: Optio
         let label = match kind {
             Some(BuildingType::Warehouse) => "Store 80 (G)",
             Some(BuildingType::Producer) => "Prod. 120 (P)",
-            Some(BuildingType::Headquarters) => "Headquarters",
+            Some(BuildingType::Headquarters) => "HQ (Q)",
             Some(BuildingType::Tower) => "Tower 150 (T)",
             None => "",
         };
@@ -480,13 +542,14 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
     let weapons = game.entities.get::<&Weapons>(unit).ok();
     shapes::draw_rectangle(rect.x, rect.y, rect.w, rect.h, colors::DARKGRAY);
     let unit_name = game.unit_kind(unit).name();
+    let vision = game.entities.get::<&perczakium_rts_trials::game::VisionRange>(unit).map_or(0.0, |v| v.0.to_num::<f32>());
     let hp_text = format!("{unit_name} | HP {:.0}/{:.0}", hp.current.to_num::<f32>(), hp.max.to_num::<f32>());
     let fraction = (hp.current.to_num::<f32>() / hp.max.to_num::<f32>()).clamp(0.0, 1.0);
     let x = rect.x + 8.0;
     text::draw_text(&hp_text, x, rect.y + 20.0, 18.0, colors::WHITE);
     shapes::draw_rectangle(x, rect.y + 26.0, rect.w - 16.0, 5.0, colors::GRAY);
     shapes::draw_rectangle(x, rect.y + 26.0, (rect.w - 16.0) * fraction, 5.0, colors::GREEN);
-    text::draw_text(&format!("Max speed: {:.0} / s", game.unit_speed(unit).unwrap_or_default().to_num::<f32>()), x, rect.y + 47.0, 16.0, colors::WHITE);
+    text::draw_text(&format!("Speed: {:.0}/s | Vision: {:.0}", game.unit_speed(unit).unwrap_or_default().to_num::<f32>(), vision), x, rect.y + 47.0, 16.0, colors::WHITE);
     if let Ok(worker) = game.entities.get::<&perczakium_rts_trials::game::Worker>(unit) { text::draw_text(&format!("Cargo: {}/20",worker.cargo), x, rect.y + 69.0, 16.0, colors::WHITE); }
     if let Some(weapons) = weapons {
         for (row, label, attack) in [(0, "Melee", weapons.melee), (1, if weapons.splash { "AoE @1 tile" } else { "Ranged" }, weapons.ranged.map(|r| r.attack))] {

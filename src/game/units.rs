@@ -5,6 +5,9 @@ use super::OrderId;
 
 pub struct Unit;
 
+#[derive(Debug, Clone, Copy)]
+pub struct VisionRange(pub SimScalar);
+
 /// Stable unit identity, independent of weapons and research.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -23,6 +26,12 @@ impl UnitKind {
     pub fn speed(self) -> SimScalar { match self {
         Self::Cannon => crate::s!(10), Self::Scout => crate::s!(32),
         Self::Heavy => crate::s!(14), Self::Ranged => crate::s!(18), _ => crate::s!(20),
+    } }
+    /// Sight range in world units, measured from the unit centre.
+    pub fn vision_range(self) -> SimScalar { match self {
+        Self::Infantry => crate::s!(80), Self::Cannon => crate::s!(440),
+        Self::Worker => crate::s!(64), Self::Scout => crate::s!(128),
+        Self::Heavy => crate::s!(64), Self::Ranged => crate::s!(96),
     } }
     pub fn health(self) -> SimScalar { match self {
         Self::Scout => crate::s!(55), Self::Heavy => crate::s!(220),
@@ -77,6 +86,10 @@ pub struct Tasks {
     /// Automatic economy routing is independent of military order IDs.
     pub(super) economy: Option<super::economy_flow::EconomicFlowKey>,
     pub(super) engaged: bool,
+    /// A target acquired for the current attack order, independent of its destination.
+    pub(super) combat_target: Option<hecs::Entity>,
+    /// Direct pursuit steering from the previous combat tick.
+    pub(super) pursuit: Option<SimVec2>,
     pub(super) hold: Option<SimVec2>,
     pub(super) patrol: bool,
     pub(super) queue: VecDeque<OrderId>,
@@ -87,11 +100,17 @@ pub struct Tasks {
 }
 
 impl Tasks {
+    pub(super) fn clear_combat(&mut self) {
+        self.engaged = false;
+        self.combat_target = None;
+        self.pursuit = None;
+    }
+
     /// The post, if the unit is on its way to it or standing on it
     pub(super) fn active_post(&self) -> Option<&Post> {
         self.post
             .as_ref()
-            .filter(|post| self.queue.len() == 1 && self.following == Some(post.order))
+            .filter(|post| self.combat_target.is_none() && self.queue.len() == 1 && self.following == Some(post.order))
     }
 }
 

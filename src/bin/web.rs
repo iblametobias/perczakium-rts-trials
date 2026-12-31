@@ -187,7 +187,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let attack = |a: perczakium_rts_trials::game::Attack| format!("[{},{},{},{}]", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / TICKS_PER_SECOND as f32, a.min_range.to_num::<f32>());
         let melee = w.melee.map_or("null".to_owned(), attack);
         let ranged = w.ranged.map_or("null".to_owned(), |r| attack(r.attack));
-        format!("{{\"name\":\"{}\",\"maxHp\":{},\"radius\":{},\"melee\":{},\"ranged\":{}}}", kind.name(), kind.health().to_num::<f32>(), kind.radius().to_num::<f32>(), melee, ranged)
+        format!("{{\"name\":\"{}\",\"maxHp\":{},\"radius\":{},\"vision\":{},\"melee\":{},\"ranged\":{}}}", kind.name(), kind.health().to_num::<f32>(), kind.radius().to_num::<f32>(), kind.vision_range().to_num::<f32>(), melee, ranged)
     }).join(",");
     let winner = state.world.game.winner().and_then(|t| state.world.teams.iter().position(|&id| id == t)).map_or("null".to_owned(), |i| i.to_string());
     let active = state.world.teams.map(|t| state.world.game.is_active(t).to_string()).join(",");
@@ -316,7 +316,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 Command::Patrol { units, destination }
             } else if attack {
                 Command::AttackMove { units, destination, append }
-            } else if let Some(target) = state.world.game.attack_target_at(owner, destination, SimScalar::strict_from_num(number_field(body, "reach").unwrap_or(2.0).clamp(0.0, 100.0))) {
+            } else if let Some(target) = state.world.game.attack_target_at(owner, destination, SimScalar::strict_from_num(number_field(body, "reach").unwrap_or(4.0).clamp(0.0, 100.0))) {
                 Command::AttackTarget { units, target, append }
             } else { Command::Order { units, destination, append } };
             state.world.game.queue_next_command(command).map_err(|error| error.to_string())?;
@@ -335,6 +335,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let kind = match integer_field(body, "kind")? {
                 0 => BuildingType::Warehouse,
                 1 => BuildingType::Producer,
+                2 => BuildingType::Headquarters,
                 3 => BuildingType::Tower,
                 _ => return Err("unknown building type".to_owned()),
             };
@@ -347,12 +348,12 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("building outside map".to_owned());
             }
             let center = world_position(body, state.world_width, state.world_height)?;
-            if !state.world.game.can_place_building(center) {
+            if !state.world.game.can_place_building_kind(center, kind) {
                 return Err("building footprint is blocked".to_owned());
             }
             let team = state.world.teams[team];
             if !state.world.game.is_active(team) { return Err("team is not active".into()); }
-            if state.world.game.resources(team) < kind.cost() { return Err("not enough resources".to_owned()); }
+            if !state.world.game.building_available(team, kind) { return Err("building unavailable or not enough resources".to_owned()); }
             state.world.game.queue_next_command(Command::PlaceBuilding { team, center, kind })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
@@ -485,6 +486,12 @@ fn serve_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>) -> st
             "text/css; charset=utf-8",
             STYLE_CSS.as_bytes(),
         ),
+        ("GET", "/keybinds.js") => {
+            let json = perczakium_rts_trials::keybinds::Keybinds::configured_json()
+                .map_err(|e| std::io::Error::other(format!("keybinds.json: {e}")))?;
+            let script = format!("const KEYBINDS = {json};\n{}", include_str!("../../web/keybinds.js"));
+            write_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", script.as_bytes())
+        }
         ("GET", "/api/state") => {
             let result = state
                 .lock()
@@ -525,6 +532,8 @@ fn main() -> std::io::Result<()> {
         }
     }
 
+    perczakium_rts_trials::keybinds::Keybinds::configured_json()
+        .map_err(|e| std::io::Error::other(format!("keybinds.json: {e}")))?;
     let state = Arc::new(Mutex::new(create_state(
         Config::default().units_per_team as usize * TEAM_COUNT,
         DEFAULT_MAP_PRESET,

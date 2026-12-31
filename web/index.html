@@ -23,6 +23,7 @@
     <div class="build-options">
       <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><span class="building-mark square"></span>Warehouse · 80 <kbd>G</kbd></button>
       <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 resources / unit"><span class="building-mark round"></span>Producer · 120 <kbd>P</kbd></button>
+      <button type="button" data-building="2" aria-pressed="false" title="Headquarters (Q): train workers">HQ · Free <kbd>Q</kbd></button>
       <button type="button" data-building="3" aria-pressed="false">Tower · 150 <kbd>T</kbd></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
@@ -76,7 +77,7 @@
   <div id="help" hidden>
     <button id="close-help" type="button" aria-label="Close controls hint" title="Close">×</button>
     <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit or building, double-tap for the visible type, or drag to select units. <b>Move</b>: tap to order the selection. <b>Patrol</b>: choose a destination. Wall editing requires sandbox mode.</span>
-    <span class="mouse-help"><kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, hold <kbd>R</kbd> and right-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Hold A and left- or right-click to attack-move. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click Make unit queues up to 10.</span>
+    <span class="mouse-help">Default bindings: <kbd>Alt</kbd>+<kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, press <kbd>R</kbd>, then right-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Press <kbd>A</kbd>, then right-click to attack-move. Ctrl+1–9 stores a control group, 1–9 recalls it. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click Make unit queues up to 10.</span>
     <span id="connection"></span>
   </div>
 </main>
@@ -94,10 +95,10 @@
   <section class="control-group" aria-label="Team commands">
     <span class="group-label">COMMAND</span>
     <button data-team="-1">Observe (0)</button>
-    <button data-team="0" class="active">1 Red</button>
-    <button data-team="1">2 Blue</button>
-    <button data-team="2">3 Purple</button>
-    <button data-team="3">4 White</button>
+    <button data-team="0" class="active">Alt+1 Red</button>
+    <button data-team="1">Alt+2 Blue</button>
+    <button data-team="2">Alt+3 Purple</button>
+    <button data-team="3">Alt+4 White</button>
     <button id="clear">Stop (E)</button>
     <button id="hold">Hold (H)</button>
     <button id="cycle" class="touch-extra" data-sandbox hidden>Next targets</button>
@@ -134,6 +135,7 @@
   <button id="apply-scenario" type="button">Apply / new map</button>
   <button id="show-help" type="button" title="Show controls hint">?</button>
 </footer>
+<script src="/keybinds.js"></script>
 <script>
 (() => {
   'use strict';
@@ -158,10 +160,11 @@
   let selectedBuildings = new Set();
   let lastClick = null;
   let taskBusy = false;
-  let attackMode = false;
+  const keybinds = new KeyMatcher(KEYBINDS);
+  const groups = new Map();
+  const heldKeys = new Set();
   let currentPlayers = 4;
   const BUILD_COSTS = [80, 120, 0, 150];
-  let patrolMode = false;
   let currentUnits = 1600;
   let currentMapPreset = 2;
   let currentOrientation = 'landscape';
@@ -217,8 +220,8 @@
   function updateCamera(now) {
     const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
-    let x = Number(cameraKeys.has('ArrowRight')) - Number(cameraKeys.has('ArrowLeft'));
-    let y = Number(cameraKeys.has('ArrowDown')) - Number(cameraKeys.has('ArrowUp'));
+    let x = Number(cameraKeys.has('pan_right')) - Number(cameraKeys.has('pan_left'));
+    let y = Number(cameraKeys.has('pan_down')) - Number(cameraKeys.has('pan_up'));
     if (!panStart && !touches.size && edgePoint) {
       const {x: px, y: py} = edgePoint, w = canvas.clientWidth, h = canvas.clientHeight;
       if (px >= 0 && py >= 0 && px < w && py < h) {
@@ -393,10 +396,11 @@
     document.getElementById('units-stat').textContent = snapshot.units.length.toLocaleString();
     document.getElementById('map-stat').textContent = `${snapshot.worldWidth.toLocaleString()} × ${snapshot.worldHeight.toLocaleString()}`;
     updateSelectionCount();
+    updateBuildControls();
   }
   function updateSelectionCount() {
     const resources = activeTeam >= 0 && snapshot ? ` · Resources: ${snapshot.resources[activeTeam].toLocaleString()}` : '';
-    const result = snapshot?.finished ? (snapshot.winner === null ? "Draw · " : `Team ${snapshot.winner+1} wins · `) : attackMode ? "Attack move · " : "";
+    const result = snapshot?.finished ? (snapshot.winner === null ? "Draw · " : `Team ${snapshot.winner+1} wins · `) : keybinds.pending ? `${keybinds.pending} · waiting for next input · ` : "";
     selectionCount.textContent = result + `Selected: ${selected.size} units / ${selectedBuildings.size} buildings${resources}`;
     updateBuildingInfo();
     updateUnitInfo();
@@ -418,6 +422,7 @@
     if (team >= 0 && snapshot?.active?.[team] === false) return;
     if (activeTeam !== team) {
       selected.clear();
+      keybinds.reset();
       selectedBuildings.clear(); lastClick = null;
       chooseBuilding(null);
     }
@@ -457,7 +462,8 @@
         mapPreset: currentMapPreset,
         portrait: currentOrientation === 'portrait'
       });
-      selected.clear();
+      selected.clear(); groups.clear();
+      keybinds.reset();
       selectedBuildings.clear(); lastClick = null;
       zoom = 1;
       panX = 0;
@@ -488,7 +494,7 @@
   }
   function buildingAt(center) {
     if (!snapshot || !center) return null;
-    const size = snapshot.buildingSize;
+    const size = snapshot.buildingSize * (buildingKind === 2 ? 2 : 1);
     const x = Math.floor((center.x - size / 2) / TILE) * TILE;
     const y = Math.floor((center.y - size / 2) / TILE) * TILE;
     let valid = x >= 0 && y >= 0 && x + size <= snapshot.worldWidth && y + size <= snapshot.worldHeight;
@@ -505,14 +511,15 @@
     });
     if (valid) valid = !(snapshot.deposits ?? []).some(([dx,dy,a]) => a > 0 && dx >= x && dx <= x+size && dy >= y && dy <= y+size);
     const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= BUILD_COSTS[buildingKind];
-    return { x, y, size, valid: valid && affordable, affordable };
+    const available = buildingKind !== 2 || !snapshot.buildings.some(b => b[0] === activeTeam && b[3] === 2);
+    return { x, y, size, valid: valid && affordable && available, affordable, available };
   }
   function currentBuilding() {
     return buildingAt(touchPlacement ? buildingPoint : mousePoint && worldAt(mousePoint.x, mousePoint.y));
   }
   function updateBuildStatus(candidate) {
     const message = buildMessage || (buildingKind === null ? '' : candidate
-      ? (candidate.valid ? 'Clear footprint' : !candidate.affordable ? 'Not enough resources' : 'Blocked footprint')
+      ? (candidate.valid ? 'Clear footprint' : !candidate.available ? 'HQ already exists' : !candidate.affordable ? 'Not enough resources' : 'Blocked footprint')
       : (touchPlacement ? 'Tap the map to preview' : 'Click the map to place'));
     if (buildStatus.textContent !== message) buildStatus.textContent = message;
     confirmBuild.disabled = !touchPlacement || !candidate?.valid || buildBusy;
@@ -522,7 +529,7 @@
       const active = Number(button.dataset.building) === buildingKind;
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
-      button.disabled = activeTeam < 0 || scenarioBusy;
+      button.disabled = activeTeam < 0 || scenarioBusy || (Number(button.dataset.building) === 2 && !!snapshot?.buildings.some(b=>b[0]===activeTeam && b[3]===2));
     }
     document.getElementById('build-actions').hidden = buildingKind === null;
     confirmBuild.hidden = !touchPlacement;
@@ -531,6 +538,7 @@
   function chooseBuilding(kind) {
     if (kind !== null && (activeTeam < 0 || scenarioBusy)) return;
     buildingKind = kind;
+    if (kind !== null) keybinds.reset();
     lastClick = null;
     updateBuildingInfo();
     updateUnitInfo();
@@ -621,7 +629,7 @@
     document.getElementById('unit-name').textContent = stats.name;
     document.getElementById('unit-health').textContent = `HP ${Math.round(fraction * stats.maxHp)} / ${stats.maxHp}`;
     document.getElementById('unit-hp-bar').style.width = `${fraction * 100}%`;
-    document.getElementById('unit-speed').textContent = `Max speed: ${unit[8]} / s`;
+    document.getElementById('unit-speed').textContent = `Speed: ${unit[8]} / s · Vision: ${stats.vision}`;
     const attack = (label, a) => `${label}: ${a[0]} dmg · ${a[3]}–${a[1]} rng · ${a[2]}s`;
     document.getElementById('unit-melee').textContent = worker ? `Cargo: ${unit[9]}/20` : stats.melee ? attack('Melee', stats.melee) : cannon ? 'Splash radius: 34 units' : '';
     document.getElementById('unit-ranged').textContent = worker ? 'Collects resources and builds' : (cannon ? "AoE: 35 dmg · 200–400 rng · 3s" : stats.ranged ? attack('Ranged', stats.ranged) : '');
@@ -635,14 +643,18 @@
     catch (error) { status.textContent = error.message; }
     finally { taskBusy = false; updateBuildingInfo(); }
   }
-  document.getElementById('make-unit').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1));
-  for (const [id,task] of [['make-scout',5],['make-heavy',6],['make-ranged',7]]) document.getElementById(id).addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1, task));
-  document.getElementById('cancel-task').addEventListener('click', event => post('/api/cancel-task', { team:activeTeam, buildings:[...selectedBuildings], count:event.ctrlKey?10:1 }).catch(report));
-  document.getElementById('make-worker').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1, 2));
-  document.getElementById('speed-upgrade').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1, 3));
-  document.getElementById('unlock-cannon').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1, 4));
+  function multiClick(event) {
+    const action = keybinds.standalone(eventChord(event, 'LMB'));
+    return action === 'select_remove' || action === 'select_remove_shift';
+  }
+  document.getElementById('make-unit').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1));
+  for (const [id,task] of [['make-scout',5],['make-heavy',6],['make-ranged',7]]) document.getElementById(id).addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, task));
+  document.getElementById('cancel-task').addEventListener('click', event => post('/api/cancel-task', { team:activeTeam, buildings:[...selectedBuildings], count:multiClick(event)?10:1 }).catch(report));
+  document.getElementById('make-worker').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 2));
+  document.getElementById('speed-upgrade').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 3));
+  document.getElementById('unlock-cannon').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 4));
 
-  document.getElementById('make-cannon').addEventListener('click', event => queueUnits(event.ctrlKey ? 10 : 1, 1));
+  document.getElementById('make-cannon').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 1));
   function deleteBuildings() {
     if (activeTeam < 0 || !selectedBuildings.size) return;
     post('/api/delete-buildings', { team:activeTeam, buildings:[...selectedBuildings] }).catch(report);
@@ -660,10 +672,10 @@
     if (!snapshot?.sandbox) return;
     post('/api/cycle', {}).catch(report);
   }
-  function orderAt(point, append, attack = attackMode, patrol = patrolMode) {
+  function orderAt(point, append, attack = false, patrol = false) {
     if (activeTeam < 0 || (!selected.size && !selectedBuildings.size)) return;
     const world = worldAt(point.x, point.y);
-    if (selected.size) post('/api/order', { team: activeTeam, x: world.x, y: world.y, append, attack, patrol, reach:6/metrics().scale, units: [...selected] }).catch(report);
+    if (selected.size) post('/api/order', { team: activeTeam, x: world.x, y: world.y, append, attack, patrol:patrol && !attack, reach:12/metrics().scale, units: [...selected] }).catch(report);
     else post('/api/rally', {team:activeTeam, buildings:[...selectedBuildings], x:world.x, y:world.y}).catch(report);
     updateSelectionCount();
   }
@@ -833,14 +845,26 @@
   canvas.addEventListener('pointerdown', event => {
     const point = pointerPosition(event);
     if (event.pointerType !== 'mouse') {
+      keybinds.reset(); updateSelectionCount();
       edgePoint = null;
       event.preventDefault();
       touchDown(event, point);
       return;
     }
     openMenu(false);
-    if (event.button === 1) {
-      panStart = { x: point.x, y: point.y, panX, panY };
+    const key = ['LMB', 'MMB', 'RMB'][event.button] ?? `MOUSE${event.button}`;
+    heldKeys.add(key);
+    const action = keybinds.press(eventChord(event, key));
+    updateSelectionCount();
+    const select = ['select','select_add','select_remove','select_remove_shift'].includes(action);
+    const order = ['order','order_queue','attack_move','attack_move_queue','patrol','patrol_queue'].includes(action);
+    if (!select && !order && action !== 'pan') {
+      dispatchKey(action, event);
+      updateSelectionCount();
+      return;
+    }
+    if (action === 'pan') {
+      panStart = { x: point.x, y: point.y, panX, panY, button:event.button };
       canvas.setPointerCapture(event.pointerId);
       event.preventDefault();
       return;
@@ -849,23 +873,22 @@
       touchPlacement = false;
       mousePoint = point;
       buildMessage = '';
-      if (event.button === 2) chooseBuilding(null);
-      else if (event.button === 0) placeBuilding(currentBuilding());
+      if (order) chooseBuilding(null);
+      else if (select) placeBuilding(currentBuilding());
       updateBuildControls();
       return;
     }
-    if (event.button === 0 && editMode) {
+    if (select && editMode) {
       lastEditedTile = '';
       editTile(point);
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (event.button === 0 && attackMode) { orderAt(point,event.shiftKey,true); return; }
-    if (event.button === 0 && activeTeam >= 0) {
-      dragStart = { ...point, world: worldAt(point.x, point.y), currentX: point.x, currentY: point.y, shift: event.shiftKey, ctrl: event.ctrlKey };
+    if (select && activeTeam >= 0) {
+      dragStart = { ...point, button:event.button, world: worldAt(point.x, point.y), currentX: point.x, currentY: point.y, shift: action === 'select_add', ctrl: action === 'select_remove' || action === 'select_remove_shift' };
       canvas.setPointerCapture(event.pointerId);
     }
-    if (event.button === 2) orderAt(point, event.shiftKey);
+    if (order) orderAt(point, action.endsWith('_queue'), action.startsWith('attack_move'), action.startsWith('patrol'));
   });
   canvas.addEventListener('pointermove', event => {
     const point = pointerPosition(event);
@@ -939,12 +962,13 @@
   canvas.addEventListener('pointerup', event => {
     const point = pointerPosition(event);
     if (event.pointerType !== 'mouse') return touchUp(event, point);
-    if (event.button === 1) panStart = null;
-    if (event.button === 0 && dragStart) finishSelection(point);
+    if (panStart?.button === event.button) panStart = null;
+    if (dragStart?.button === event.button) finishSelection(point);
     if (event.button === 0) lastEditedTile = '';
   });
   canvas.addEventListener('pointerleave', () => { mousePoint = null; edgePoint = null; });
   canvas.addEventListener('pointercancel', event => {
+    for (const key of ['LMB','MMB','RMB']) heldKeys.delete(key);
     touches.delete(event.pointerId);
     gesture = touches.size ? { type: 'done' } : null;
     dragStart = null;
@@ -954,43 +978,96 @@
     event.preventDefault();
     zoomAt(pointerPosition(event), Math.exp(-event.deltaY * 0.001));
   }, { passive: false });
+  // Key names describe physical keys, not shifted characters.
+  function eventKey(event) {
+    if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3);
+    if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+    if (event.code?.startsWith('Arrow')) return event.code.slice(5).toUpperCase();
+    return event.code && event.code !== 'Unidentified' ? event.code.toUpperCase() : event.key.toUpperCase();
+  }
+  function eventChord(event, key) {
+    const modifiers = [...(event.ctrlKey ? ['CTRL'] : []), ...(event.shiftKey ? ['SHIFT'] : []),
+      ...(event.altKey ? ['ALT'] : []), ...(event.metaKey ? ['META'] : [])];
+    return keybinds.eventChord(key, heldKeys, modifiers);
+  }
+  const heldActions = new Map();
+  function dispatchKey(action, event) {
+    if (!action) return;
+    if (action.startsWith('pan_')) {
+      heldActions.set(event.code, action); cameraKeys.add(action); return;
+    }
+    if (action === 'fullscreen' || action === 'fullscreen_alt') {
+      if (document.fullscreenElement) document.exitFullscreen().catch(report);
+      else document.documentElement.requestFullscreen().catch(report);
+    } else if (action === 'debug') {
+      const debug = document.getElementById('debug-menu'); debug.hidden = !debug.hidden;
+    } else if (action === 'cancel') {
+      if (buildingKind !== null) chooseBuilding(null);
+      keybinds.reset();
+    } else if (['order','order_queue','attack_move','attack_move_queue','patrol','patrol_queue'].includes(action)) {
+      if (edgePoint && buildingKind === null) orderAt(edgePoint, action.endsWith('_queue'), action.startsWith('attack_move'), action.startsWith('patrol'));
+    } else if (['select','select_add','select_remove','select_remove_shift'].includes(action) && edgePoint && buildingKind === null) {
+      dragStart = {...edgePoint, world:worldAt(edgePoint.x,edgePoint.y), shift:action==='select_add', ctrl:action.startsWith('select_remove')};
+      finishSelection(edgePoint);
+    } else if (action === 'delete') deleteBuildings();
+    else if (action === 'stop') stopUnits();
+    else if (action === 'hold') holdUnits();
+    else if (action === 'cycle') cycleTargets();
+    else if (action.startsWith('build_')) {
+      const kind = {build_warehouse:0,build_producer:1,build_hq:2,build_tower:3}[action];
+      if (kind !== undefined) { touchPlacement = false; chooseBuilding(kind); }
+    } else if (action === 'paint' || action === 'erase') {
+      if (snapshot?.sandbox) {
+        if (buildingKind !== null) chooseBuilding(null);
+        editMode = action === 'paint' ? 'wall' : 'erase';
+        heldActions.set(event.code, action);
+      }
+    } else if (action === 'observe') chooseTeam(-1);
+    else if (action.startsWith('team_')) chooseTeam(Number(action.slice(5)) - 1);
+    else if (action.startsWith('bind_group_') && activeTeam >= 0) {
+      groups.set(`${activeTeam}:${action.slice(11)}`, {units:[...selected], buildings:[...selectedBuildings]});
+    } else if (action.startsWith('recall_group_') && activeTeam >= 0) {
+      const group = groups.get(`${activeTeam}:${action.slice(13)}`);
+      if (group && snapshot) {
+        const aliveUnits = new Set(snapshot.units.filter(u => u[1] === activeTeam).map(u=>u[0]));
+        const aliveBuildings = new Set(snapshot.buildings.filter(b=>b[0] === activeTeam).map(b=>b[4]));
+        selected = new Set(group.units.filter(id=>aliveUnits.has(id)));
+        selectedBuildings = new Set(group.buildings.filter(id=>aliveBuildings.has(id)));
+        dragStart = null; lastClick = null;
+      }
+    }
+  }
   window.addEventListener('keydown', event => {
-    if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
-      if (event.target?.tagName === 'SELECT') return;
-      event.preventDefault(); cameraKeys.add(event.key); return;
-    }
-    if (event.repeat) return;
-    if (event.key.toLowerCase() === 'a' && buildingKind === null) { attackMode = true; updateSelectionCount(); return; }
-    if (event.key === 'F3') { event.preventDefault(); const debug = document.getElementById('debug-menu'); debug.hidden = !debug.hidden; return; }
-    if (event.key === 'Delete') { deleteBuildings(); return; }
-    if (event.key === 'Escape' && attackMode) { attackMode = false; updateSelectionCount(); return; }
-    if (event.key === 'Escape' && buildingKind !== null) { chooseBuilding(null); return; }
-    if (['g', 'p', 't'].includes(event.key.toLowerCase())) {
-      touchPlacement = false;
-      chooseBuilding({g:0,p:1,t:3}[event.key.toLowerCase()]);
-      return;
-    }
-    if (buildingKind !== null && ['b', 'v'].includes(event.key.toLowerCase())) chooseBuilding(null);
-    if (event.key >= '1' && event.key <= '4') chooseTeam(Number(event.key) - 1);
-    else if (event.key === '0') chooseTeam(-1);
-    else if (event.key.toLowerCase() === 'b' && snapshot?.sandbox) editMode = 'wall';
-    else if (event.key.toLowerCase() === 'v' && snapshot?.sandbox) editMode = 'erase';
-    else if (event.key === 'F1') {
-      event.preventDefault();
-      cycleTargets();
-    }
-    else if (event.key.toLowerCase() === 'e') stopUnits();
-    else if (event.key.toLowerCase() === 'h') holdUnits();
-    else if (event.key.toLowerCase() === 'r') patrolMode = true;
+    if (event.repeat || ['Control','Shift','Alt','Meta'].includes(event.key)) return;
+    if (event.target?.matches?.('input, textarea, select, [contenteditable=true]')) { keybinds.reset(); return; }
+    const key = eventKey(event);
+    heldKeys.add(key);
+    const action = keybinds.press(eventChord(event, key));
+    if (action || keybinds.pending) event.preventDefault();
+    dispatchKey(action, event);
+    updateSelectionCount();
   });
   window.addEventListener('keyup', event => {
-    cameraKeys.delete(event.key);
-    if (event.key.toLowerCase() === 'r') patrolMode = false;
-    if (event.key.toLowerCase() === "a") { attackMode = false; updateSelectionCount(); }
-    if (['b', 'v'].includes(event.key.toLowerCase())) { editMode = null; lastEditedTile = ''; }
+    heldKeys.delete(eventKey(event));
+    const action = heldActions.get(event.code);
+    if (action) {
+      heldActions.delete(event.code);
+      if (![...heldActions.values()].includes(action)) cameraKeys.delete(action);
+      if (action === 'paint' || action === 'erase') {
+        editMode = [...heldActions.values()].includes('paint') ? 'wall' : [...heldActions.values()].includes('erase') ? 'erase' : null;
+        lastEditedTile = '';
+      }
+    }
+  });
+  // UI clicks and focus loss also cancel pending sequences.
+  window.addEventListener('pointerdown', event => {
+    if (event.target !== canvas && keybinds.pending) { keybinds.reset(); updateSelectionCount(); }
+  }, true);
+  window.addEventListener('pointerup', event => {
+    if (event.pointerType === 'mouse') heldKeys.delete(['LMB','MMB','RMB'][event.button] ?? `MOUSE${event.button}`);
   });
   window.addEventListener('blur', () => {
-    cameraKeys.clear(); edgePoint = null; attackMode = false; patrolMode = false;
+    heldKeys.clear(); cameraKeys.clear(); heldActions.clear(); edgePoint = null; keybinds.reset(); updateSelectionCount();
     editMode = null;
     panStart = null;
     dragStart = null;

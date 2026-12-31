@@ -124,13 +124,15 @@ impl Game {
                 w.manual = false;
             }
             if !self.job_valid(w.job) {
-                w.job = if w.cargo > 0 {
+                let dropoff = if w.cargo > 0 {
                     self.closest_building(team,pos,|b| b.construction == 0 && matches!(b.kind, BuildingKind::Warehouse))
-                        .or_else(|| self.closest_building(team,pos,|b| matches!(b.kind,BuildingKind::Headquarters)))
-                        .map_or(Job::Idle, Job::Deliver)
-                } else if let Some(b) = self.closest_building(team,pos,|b| b.construction != 0) {
+                        .or_else(|| self.closest_building(team,pos,|b| b.construction == 0 && matches!(b.kind,BuildingKind::Headquarters)))
+                } else { None };
+                w.job = if let Some(b) = dropoff { Job::Deliver(b) }
+                else if let Some(b) = self.closest_building(team,pos,|b| b.construction != 0) {
                     Job::Build(b)
-                } else {
+                } else if w.cargo == LOAD { Job::Idle }
+                else {
                     self.economy_state.deposits.iter().enumerate().filter(|(_,d)| d.remaining != 0)
                         .min_by_key(|(i,d)| (pos.distance_squared(d.position), *i)).map_or(Job::Idle, |(i,_)| Job::Mine(i))
                 };

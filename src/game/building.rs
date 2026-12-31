@@ -9,7 +9,7 @@ use crate::{
     sim_math::*,
 };
 
-use super::{Collider, Game, Health, Position, Team, TeamMember, Unit, UnitKind, Resources, Participant, Eliminated};
+use super::{Collider, Game, Health, Position, Team, TeamMember, Unit, UnitKind, Resources, Participant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -66,6 +66,10 @@ impl BuildingType {
 
     pub fn cost(self) -> u32 {
         match self { Self::Warehouse => 80, Self::Producer => 120, Self::Headquarters => 0, Self::Tower => 150 }
+    }
+
+    pub fn footprint(self) -> SimScalar {
+        if self == Self::Headquarters { Building::size() * s!(2) } else { Building::size() }
     }
 
     pub fn name(self) -> &'static str {
@@ -248,6 +252,10 @@ impl Game {
         self.building_min_sized(center, SIZE_TILES)
     }
 
+    pub fn building_min_kind(&self, center: SimVec2, kind: BuildingType) -> SimVec2 {
+        self.building_min_sized(center, if kind == BuildingType::Headquarters { SIZE_TILES * 2 } else { SIZE_TILES })
+    }
+
     fn building_min_sized(&self, center: SimVec2, side: i32) -> SimVec2 {
         let half = SimVec2::splat(TILE_SIZE * SimScalar::strict_from_num(side) / s!(2));
         self.map.tiles.tile_to_position(self.map.tiles.position_to_tile(center - half))
@@ -256,6 +264,10 @@ impl Game {
     /// Reject walls, partial edge tiles and any intersecting unit collider.
     pub fn can_place_building(&self, center: SimVec2) -> bool {
         self.can_place_sized(center, SIZE_TILES)
+    }
+
+    pub fn can_place_building_kind(&self, center: SimVec2, kind: BuildingType) -> bool {
+        self.can_place_sized(center, if kind == BuildingType::Headquarters { SIZE_TILES * 2 } else { SIZE_TILES })
     }
 
     fn can_place_sized(&self, center: SimVec2, side: i32) -> bool {
@@ -278,8 +290,14 @@ impl Game {
         })
     }
 
+    pub fn building_available(&self, team: Entity, kind: BuildingType) -> bool {
+        if self.entities.get::<&Team>(team).is_err() || self.is_eliminated(team) || self.resources(team) < kind.cost() { return false; }
+        kind != BuildingType::Headquarters || !self.entities.query::<(&TeamMember, &Building)>().iter()
+            .any(|(t, b)| t.0 == team && matches!(b.kind, BuildingKind::Headquarters))
+    }
+
     pub fn buy_building(&mut self, team: hecs::Entity, center: SimVec2, kind: BuildingType) -> bool {
-        if kind == BuildingType::Headquarters || self.is_eliminated(team) || self.resources(team) < kind.cost() { return false; }
+        if !self.building_available(team, kind) { return false; }
         let construction = match kind { BuildingType::Warehouse => 100, BuildingType::Tower => 180, _ => 160 };
         if !self.place_building_with_construction(team, center, kind.kind(self.building_unit_cap), construction) { return false; }
         self.entities.get::<&mut Resources>(team).unwrap().0 -= kind.cost();
@@ -347,10 +365,7 @@ impl Game {
         let (kind, team, min, size) = (b.kind, b.team, b.min, b.size);
         self.entities.despawn(entity).expect("building entity");
         if matches!(kind, BuildingKind::Headquarters) {
-            self.entities.insert_one(team, Eliminated).unwrap();
-            for (member, tasks) in self.entities.query_mut::<(&TeamMember, &mut super::Tasks)>() {
-                if member.0 == team { *tasks = Default::default(); }
-            }
+            self.eliminate_team(team);
         }
         let side = (size / TILE_SIZE).to_num::<i32>();
         let first = self.map.tiles.position_to_tile(min);
@@ -619,7 +634,7 @@ mod tests {
         assert!(game.queue_building_task(team, hq, BuildingTask::MakeWorker));
         assert_eq!(game.entities.get::<&Resources>(team).unwrap().0, 170);
         game.delete_buildings(team, &[hq]);
-        assert!(game.entities.satisfies::<&Eliminated>(team));
+        assert!(game.entities.satisfies::<&super::super::Eliminated>(team));
         assert!(!game.is_active(team));
     }
 
@@ -819,6 +834,29 @@ mod gameplay3_tests {
         assert_eq!(units.len(),2); assert_eq!(units[0].1,units[1].1);
         assert!(units.iter().any(|(id,_)| (g.unit_speed(*id).unwrap()-s!(30)).abs()<s!(0.01)));
         assert!(g.queue_building_task(team,b,BuildingTask::MakeCannon));
+    }
+
+
+    #[test]
+    fn first_worker_builds_hq_even_with_full_cargo_and_trains_replacement() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        game.set_starting_resources(team, 250);
+        game.entities.insert_one(team, Participant).unwrap();
+        let worker = game.spawn_worker(SimVec2::from_ints(100, 64), TeamMember(team));
+        game.entities.get::<&mut super::super::Worker>(worker).unwrap().cargo = 20;
+        let hq = BuildingType::Headquarters;
+        assert!(game.buy_building(team, SimVec2::from_ints(64, 64), hq));
+        assert!(!game.buy_building(team, SimVec2::from_ints(224, 64), hq));
+        let id = game.buildings().next().unwrap().id;
+        assert_eq!(game.building(id).unwrap().footprint(), Building::size() * s!(2));
+        for _ in 0..180 { game.update(); }
+        assert_eq!(game.building(id).unwrap().construction, 0);
+        assert!(game.is_active(team));
+        assert!(game.can_queue_task(team, id, BuildingTask::MakeWorker));
+        assert_eq!(game.queue_building_tasks(team, &[id], BuildingTask::MakeWorker, 1), 1);
+        for _ in 0..80 { game.update(); }
+        assert_eq!(game.entities.query::<&super::super::Worker>().iter().count(), 2);
     }
 
 }

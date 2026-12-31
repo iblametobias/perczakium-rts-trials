@@ -171,6 +171,8 @@ struct Attacker {
     me: Target,
     weapons: Weapons,
     target: Option<hecs::Entity>,
+    locked: Option<hecs::Entity>,
+    vision: SimScalar,
     attacking_move: bool,
 }
 
@@ -268,7 +270,7 @@ fn choose(
     attacker: &Attacker,
     max_radius: SimScalar,
 ) -> Option<Action> {
-    let Attacker { me, weapons, target, attacking_move } = attacker;
+    let Attacker { me, weapons, target, attacking_move, .. } = attacker;
 
     if let Some(melee) = weapons.melee {
         let target = acquire(index, map, me, &melee, s!(0), max_radius, *target)
@@ -286,6 +288,151 @@ fn choose(
         .or_else(|| acquire_building(buildings, tiles, map, me, &ranged.attack, ranged.radius, *target)
             .map(|(_, aim)| aim))?;
     Some(Action::Shoot(target, ranged))
+}
+
+/// A locked unit or building. Geometry is relative to the attacker.
+#[derive(Clone, Copy)]
+struct Focus {
+    id: hecs::Entity,
+    point: SimVec2,
+    aim: SimVec2,
+    radius: SimScalar,
+    building: bool,
+}
+
+impl Focus {
+    fn unit(t: Target) -> Self {
+        Self { id: t.entity, point: t.position, aim: t.position, radius: t.radius, building: false }
+    }
+
+    fn building(b: &BuildingTarget, pos: SimVec2) -> Self {
+        let inset = SimVec2::splat(s!(0.02));
+        let point = pos.clamp(b.min, b.max);
+        Self { id: b.id, point, aim: point.clamp(b.min + inset, b.max - inset), radius: s!(0), building: true }
+    }
+
+    fn clear(&self, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>, from: SimVec2, radius: SimScalar) -> bool {
+        if self.building {
+            sweep_walls(map, tiles, from, self.aim - from, radius).is_some_and(|(_, hit)| hit == Some(self.id))
+        } else {
+            map.can_pass(from, self.point, radius)
+        }
+    }
+
+    fn visible(&self, me: &Target, vision: SimScalar, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>) -> bool {
+        me.position.distance_squared(self.point) <= vision * vision
+            && self.clear(map, tiles, me.position, s!(0))
+    }
+
+    fn in_range(&self, me: &Target, attack: &Attack) -> bool {
+        let d2 = me.position.distance_squared(self.point);
+        let touching = me.radius + self.radius;
+        let far = attack.range + touching;
+        let near = if attack.min_range > s!(0) { attack.min_range + touching } else { s!(0) };
+        d2 <= far * far && d2 >= near * near
+    }
+
+    fn action(&self, me: &Target, weapons: &Weapons, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>) -> Option<Action> {
+        if let Some(melee) = weapons.melee
+            && self.in_range(me, &melee) && self.clear(map, tiles, me.position, s!(0)) {
+            return Some(Action::Melee(self.id, melee));
+        }
+        let ranged = weapons.ranged?;
+        if self.in_range(me, &ranged.attack) && self.clear(map, tiles, me.position, ranged.radius) {
+            Some(Action::Shoot(self.aim, ranged))
+        } else { None }
+    }
+
+    fn pursuit(&self, me: &Target, weapons: &Weapons, map: &Map, local: bool) -> Option<SimVec2> {
+        let offset = self.point - me.position;
+        let dir = offset.normalize_or_zero();
+        let touching = me.radius + self.radius;
+        let attack = weapons.melee.or(weapons.ranged.map(|r| r.attack))?;
+        let distance = offset.length();
+        let backwards = attack.min_range > s!(0) && distance < attack.min_range + touching;
+        let dir = if backwards { -dir } else { dir };
+        // Approach the edge of weapon range rather than the target's centre.
+        // This also avoids asking for a path into a building's footprint.
+        let step = if backwards { attack.min_range + touching - distance + s!(1) }
+            else { (distance - touching - attack.range + s!(0.25)).max(s!(1)) };
+        let goal = me.position + dir * step;
+        if map.can_pass(me.position, goal, me.radius) { return Some(dir); }
+        if !local && !backwards { return None; } // explicit orders have a shared flow
+        // A visible target near a wall may have a blocked straight approach.
+        // Try cheap local turns, without starting a flow job for every unit.
+        let side = dir.perp();
+        for heading in [dir, (dir + side).normalize_or_zero(), (dir - side).normalize_or_zero(), side, -side] {
+            if map.can_pass(me.position, me.position + heading * s!(4), me.radius) {
+                return Some(heading);
+            }
+        }
+        Some(SimVec2::ZERO)
+    }
+}
+
+fn lookup_focus(id: hecs::Entity, me: &Target, targets: &[Target], buildings: &[BuildingTarget]) -> Option<Focus> {
+    if let Ok(i) = targets.binary_search_by_key(&id, |t| t.entity) {
+        return (targets[i].team != me.team).then(|| Focus::unit(targets[i]));
+    }
+    let b = &buildings[buildings.binary_search_by_key(&id, |b| b.id).ok()?];
+    (b.team != me.team).then(|| Focus::building(b, me.position))
+}
+
+/// Acquire only when no visible target is locked. Prefer units, break ties by ID.
+fn vision_target(index: &SpacialIndex<Target>, buildings: &[BuildingTarget], map: &Map,
+    tiles: &BTreeMap<usize, hecs::Entity>, attacker: &Attacker) -> Option<Focus>
+{
+    let me = &attacker.me;
+    let mut best = None;
+    index.for_each_near(me.position, attacker.vision, |other| {
+        if other.team == me.team { return; }
+        let focus = Focus::unit(*other);
+        let key = (me.position.distance_squared(focus.point), focus.id);
+        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) { return; }
+        best = Some((key, focus));
+    });
+    if let Some((_, focus)) = best { return Some(focus); }
+    // Preserve automatic attacks on hostile buildings, but only when visible.
+    for building in buildings {
+        if building.team == me.team { continue; }
+        let focus = Focus::building(building, me.position);
+        let key = (me.position.distance_squared(focus.point), focus.id);
+        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) { continue; }
+        best = Some((key, focus));
+    }
+    best.map(|(_, focus)| focus)
+}
+
+struct Decision {
+    focus: Option<hecs::Entity>,
+    pursuit: Option<SimVec2>,
+    action: Option<Action>,
+}
+
+fn decide(index: &SpacialIndex<Target>, targets: &[Target], map: &Map, buildings: &[BuildingTarget],
+    tiles: &BTreeMap<usize, hecs::Entity>, attacker: &Attacker, max_radius: SimScalar) -> Decision
+{
+    let me = &attacker.me;
+    if !attacker.attacking_move {
+        return Decision { focus: None, pursuit: None, action: choose(index, map, buildings, tiles, attacker, max_radius) };
+    }
+    if attacker.weapons.melee.is_none() && attacker.weapons.ranged.is_none() {
+        return Decision { focus: None, pursuit: None, action: None };
+    }
+    let focus = if let Some(id) = attacker.target {
+        // Explicit targets need not be visible and are never replaced automatically.
+        lookup_focus(id, me, targets, buildings)
+    } else {
+        attacker.locked.and_then(|id| lookup_focus(id, me, targets, buildings))
+            .filter(|f| f.visible(me, attacker.vision, map, tiles))
+            .or_else(|| vision_target(index, buildings, map, tiles, attacker))
+    };
+    let Some(focus) = focus else { return Decision { focus: None, pursuit: None, action: None }; };
+    let action = focus.action(me, &attacker.weapons, map, tiles);
+    let pursuit = if action.is_none() {
+        focus.pursuit(me, &attacker.weapons, map, attacker.target.is_none())
+    } else { None };
+    Decision { focus: Some(focus.id), pursuit, action }
 }
 
 /// First time in `0..=ONE` (as raw Q16) that a point moving from `p` by `d`
@@ -401,6 +548,7 @@ fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Bo
 
 impl Game {
     pub fn attack_target_at(&self, team: hecs::Entity, point: SimVec2, reach: SimScalar) -> Option<hecs::Entity> {
+        let reach = reach.clamp(s!(4), s!(100));
         self.building_sites().into_iter().find(|b| b.team != team && point.x >= b.min.x && point.y >= b.min.y && point.x < b.max().x && point.y < b.max().y)
             .map(|b| b.id).or_else(|| {
                 self.entities.query::<(hecs::Entity, &Position, &Collider, &TeamMember, &Health)>().iter()
@@ -438,11 +586,10 @@ impl Game {
             .collect();
         targets.sort_unstable_by_key(|t| t.entity);
         let max_radius = targets.iter().map(|t| t.radius).max().unwrap_or_default();
-        self.combat_state.target_grid.rebuild(targets);
-
         let eliminated: BTreeSet<_> = self.entities.query::<(hecs::Entity, &super::Eliminated)>().iter().map(|(id, _)| id).collect();
+        self.combat_state.target_grid.rebuild(targets.iter().copied());
         let mut attackers = Vec::new();
-        for (entity, pos, col, team, weapons, tasks, rotation) in self.entities.query_mut::<(
+        for (entity, pos, col, team, weapons, tasks, rotation, vision) in self.entities.query_mut::<(
             hecs::Entity,
             &Position,
             &Collider,
@@ -450,6 +597,7 @@ impl Game {
             &mut Weapons,
             &mut Tasks,
             &mut super::Rotation,
+            &super::VisionRange,
         )>() {
             weapons.melee_cooldown = weapons.melee_cooldown.saturating_sub(1);
             weapons.ranged_cooldown = weapons.ranged_cooldown.saturating_sub(1);
@@ -460,7 +608,8 @@ impl Game {
                 .is_some_and(|post| post.phase == PostPhase::Hold);
             let order = tasks.queue.front().and_then(|id| self.navigation.orders.get(id));
             let attack = order.is_some_and(|o| o._attack);
-            tasks.engaged = false;
+            let locked = tasks.combat_target;
+            tasks.clear_combat();
             rotation.aim = None;
             if !eliminated.contains(&team.0) && (idle || holding || attack) {
                 attackers.push(Attacker {
@@ -472,6 +621,8 @@ impl Game {
                     },
                     weapons: *weapons,
                     target: order.and_then(|o| o.target),
+                    locked,
+                    vision: vision.0,
                     attacking_move: attack,
                 });
             }
@@ -483,17 +634,20 @@ impl Game {
             id: b.id, team: b.team, min: b.min, max: b.max(),
         }).collect();
         let (index, map, tiles) = (&self.combat_state.target_grid, &self.map, &self.navigation.building_tiles);
-        let actions: Vec<Option<Action>> = attackers
+        let decisions: Vec<Decision> = attackers
             .par_iter()
-            .map(|attacker| choose(index, map, &buildings, tiles, attacker, max_radius))
+            .map(|attacker| decide(index, &targets, map, &buildings, tiles, attacker, max_radius))
             .collect();
 
         let mut hits = Vec::new();
-        for (attacker, action) in attackers.iter().zip(actions) {
-            let Some(action) = action else { continue };
+        for (attacker, decision) in attackers.iter().zip(decisions) {
+            if decision.focus.is_none() && decision.action.is_none() { continue; }
             let me = attacker.me;
             let (weapons, tasks, rotation) = self.entities.query_one_mut::<(&mut Weapons, &mut Tasks, &mut super::Rotation)>(me.entity).expect("attacker weapons");
-            tasks.engaged = tasks.queue.front().and_then(|id| self.navigation.orders.get(id)).is_some_and(|o| o._attack);
+            tasks.combat_target = decision.focus;
+            tasks.pursuit = decision.pursuit;
+            tasks.engaged = attacker.attacking_move && decision.action.is_some();
+            let Some(action) = decision.action else { continue };
             match action {
                 Action::Melee(target, attack) => {
                     if weapons.melee_cooldown != 0 { continue; }

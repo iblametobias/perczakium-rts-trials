@@ -54,7 +54,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [ ] Prevent UI interaction from triggering world commands
 - [x] Persistent camera with arrow keys, edge pan, middle drag and zoom
 - [x] Same-type double-click selection, unit-only area selection and single-unit stats
-- [ ] Control groups and additional keyboard shortcuts
+- [x] Shared configurable one- and two-chord keybind matcher for native and browser clients
+- [x] Control groups and additional keyboard shortcuts
 - [x] Native and browser commands for hold, patrol, tower placement and queue cancellation
 - [x] Restrict debug map editing and target cycling to explicit offline sandbox sessions
 - [ ] Main menu, host/join screen and match settings
@@ -63,7 +64,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 
 ### Match flow
 - [x] Separate playable scenarios from the benchmark/demo world
-- [x] Define starting bases, resources, units and spawn positions
+- [x] One-worker, zero-building start, free constructible HQ and bootstrap elimination rules
+- [x] Define starting resources, units and spawn positions
 - [x] Remove automatic opening orders from normal matches
 - [ ] Assign players and teams through match settings
 - [x] Define victory, defeat and elimination conditions

@@ -54,7 +54,7 @@ pub use physics::{Body, BodyQuery};
 pub use team::{Team, TeamMember, Resources, Participant, Eliminated};
 pub use units::{
     Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Rotation, Tasks,
-    Thrust, Unit, UnitKind, Velocity,
+    Thrust, Unit, UnitKind, Velocity, VisionRange,
 };
 
 pub struct Game {
@@ -136,6 +136,7 @@ impl Game {
 
         measure!(self, combat());
         measure!(self, update_buildings());
+        self.eliminate_stranded_teams();
     }
 
     pub fn spawn_cannon(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
@@ -150,6 +151,7 @@ impl Game {
         let id = self.spawn_unit(pos, team);
         let drag = crate::example::TEST_UNIT_RESISTANCE * kind.mass();
         *self.entities.get::<&mut UnitKind>(id).unwrap() = kind;
+        self.entities.get::<&mut VisionRange>(id).unwrap().0 = kind.vision_range();
         self.entities.get::<&mut Collider>(id).unwrap().radius = kind.radius();
         self.entities.get::<&mut Mass>(id).unwrap().0 = kind.mass();
         self.entities.get::<&mut Resistance>(id).unwrap().0 = drag;

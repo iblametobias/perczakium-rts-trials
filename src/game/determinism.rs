@@ -148,7 +148,11 @@ impl Game {
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
             (self.unit_kind(entity) as u8).hash(&mut hash);
+            self.entities.get::<&super::VisionRange>(entity).expect("unit vision").0.to_bits().hash(&mut hash);
             tasks.engaged.hash(&mut hash);
+            tasks.combat_target.hash(&mut hash);
+            tasks.pursuit.is_some().hash(&mut hash);
+            if let Some(dir) = tasks.pursuit { hash_vec2(dir, &mut hash); }
             tasks.patrol.hash(&mut hash);
             tasks.hold.is_some().hash(&mut hash);
             if let Some(p) = tasks.hold { hash_vec2(p, &mut hash); }

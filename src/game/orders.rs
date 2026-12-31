@@ -56,19 +56,31 @@ impl Game {
     }
 
     pub(super) fn refresh_attack_targets(&mut self) {
+        // A unit killed on the preceding combat tick no longer interrupts its order.
+        let lost: Vec<_> = self.entities.query::<(hecs::Entity, &Tasks)>().iter()
+            .filter_map(|(id, tasks)| tasks.combat_target.filter(|&target| !self.entities.contains(target)).map(|_| id))
+            .collect();
+        for id in lost {
+            self.entities.query_one_mut::<&mut Tasks>(id).unwrap().clear_combat();
+            if let Ok(rotation) = self.entities.query_one_mut::<&mut super::Rotation>(id) { rotation.aim = None; }
+        }
         let targets: Vec<_> = self.navigation.orders.iter().filter_map(|(&id, o)| o.target.map(|t| (id, t))).collect();
         for (id, target) in targets {
             if let Some((_, destination)) = self.target_info(target) {
                 let order = self.navigation.orders.get_mut(&id).unwrap();
                 if self.map.tiles.position_to_tile(order.destination) != self.map.tiles.position_to_tile(destination) {
                     order.destination = destination;
+                    order.anchor = formation::anchor(&self.map, self.map_border, destination, order.clearance);
                     if !self.navigation.pending.contains(&id) { self.navigation.pending.push_back(id); }
-                    self.form_up(id);
                 }
             } else {
-                for tasks in self.entities.query_mut::<&mut Tasks>() {
+                for (tasks, rotation) in self.entities.query_mut::<(&mut Tasks, &mut super::Rotation)>() {
+                    if tasks.queue.front() == Some(&id) || tasks.following == Some(id) {
+                        tasks.clear_combat();
+                        rotation.aim = None;
+                    }
                     tasks.queue.retain(|&queued| queued != id);
-                    if tasks.following == Some(id) { tasks.following = None; tasks.engaged = false; }
+                    if tasks.following == Some(id) { tasks.following = None; }
                     if tasks.post.is_some_and(|p| p.order == id) { tasks.post = None; }
                 }
             }
@@ -135,14 +147,15 @@ impl Game {
 
         for unit in units {
             if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
-            let tasks = self.entities.query_one_mut::<&mut Tasks>(unit).unwrap();
+            let (tasks, rotation) = self.entities.query_one_mut::<(&mut Tasks, &mut super::Rotation)>(unit).unwrap();
             tasks.economy = None;
             tasks.hold = None;
             if !append || tasks.patrol {
                 if tasks.patrol { tasks.following = None; }
                 tasks.patrol = false;
                 tasks.queue.clear();
-                tasks.engaged = false;
+                tasks.clear_combat();
+                rotation.aim = None;
             }
             tasks.queue.push_back(id);
             tasks.post = None;
@@ -172,6 +185,14 @@ impl Game {
 
         let order = self.navigation.orders.get_mut(&id).expect("queued order");
         let anchor = formation::anchor(&self.map, self.map_border, order.destination, radius);
+        // Explicit targets move independently instead of docking at a formation
+        // slot which might lie outside melee range.
+        if order.target.is_some() {
+            order.anchor = anchor;
+            order.pace = pace;
+            order.clearance = radius;
+            return;
+        }
         let ranks = formation::ranks(
             &self.map,
             self.map_border,
@@ -312,8 +333,9 @@ impl Game {
     /// Stops units and forgets everything queued for them
     pub fn clear_orders(&mut self, units: impl IntoIterator<Item = hecs::Entity>) {
         for unit in units {
-            if let Ok(tasks) = self.entities.query_one_mut::<&mut Tasks>(unit) {
+            if let Ok((tasks, rotation)) = self.entities.query_one_mut::<(&mut Tasks, &mut super::Rotation)>(unit) {
                 *tasks = Tasks::default();
+                rotation.aim = None;
             }
         }
     }
@@ -323,8 +345,9 @@ impl Game {
             if !self.entities.get::<&TeamMember>(unit).is_ok_and(|t| !self.is_eliminated(t.0)) { continue; }
             let Ok(pos) = self.entities.get::<&Position>(unit).map(|p| p.0) else { continue };
             if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
-            if let Ok(tasks) = self.entities.query_one_mut::<&mut Tasks>(unit) {
+            if let Ok((tasks, rotation)) = self.entities.query_one_mut::<(&mut Tasks, &mut super::Rotation)>(unit) {
                 *tasks = Tasks { hold: Some(pos), ..Tasks::default() };
+                rotation.aim = None;
             }
         }
     }
@@ -456,7 +479,7 @@ impl Game {
                 continue;
             };
 
-            if orders[&current].target.is_none() && !tasks.engaged && flows.contains_key(&next)
+            if orders[&current].target.is_none() && tasks.combat_target.is_none() && !tasks.engaged && flows.contains_key(&next)
                 && flow.reached(map, pos.0, orders[&current].arrival_radius)
             {
                 tasks.queue.pop_front();
