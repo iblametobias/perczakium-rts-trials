@@ -119,9 +119,9 @@ pub(super) struct FlowBatch {
 impl Game {
     /// Call after editing `map` directly
     pub fn rebuild_flow_fields(&mut self) {
-        self.economic.invalidate();
+        self.navigation.economic.invalidate();
         self.reform_blocked();
-        let orders: Vec<_> = self.orders.keys().copied().collect();
+        let orders: Vec<_> = self.navigation.orders.keys().copied().collect();
         for id in orders {
             self.request(id);
         }
@@ -129,13 +129,13 @@ impl Game {
 
     /// Batches applied so far, and how many of them the main thread had to wait for
     pub fn flow_batch_stats(&self) -> (usize, usize) {
-        (self.batches, self.waits)
+        (self.navigation.batches, self.navigation.waits)
     }
 
     /// False while the batch due on the next tick is still being built. A caller
     /// that waits for this never blocks in `update`
     pub fn can_update(&mut self) -> bool {
-        let Some(batch) = &mut self.batch else {
+        let Some(batch) = &mut self.navigation.batch else {
             return true;
         };
         if batch.apply_tick != self.tick + 1 {
@@ -157,8 +157,8 @@ impl Game {
     }
 
     fn request(&mut self, id: OrderId) {
-        if !self.pending.contains(&id) {
-            self.pending.push_back(id);
+        if !self.navigation.pending.contains(&id) {
+            self.navigation.pending.push_back(id);
         }
     }
 
@@ -168,48 +168,42 @@ impl Game {
             return;
         }
 
-        let id = active[self.repath_cursor % active.len()];
-        self.repath_cursor += 1;
+        let id = active[self.navigation.repath_cursor % active.len()];
+        self.navigation.repath_cursor += 1;
         self.request(id);
     }
 
     /// Applies the batch that is due, then submits pending orders if none is in flight
     pub(super) fn update_flow_fields(&mut self) {
         let due = self
-            .batch
+            .navigation.batch
             .as_ref()
             .is_some_and(|b| b.apply_tick == self.tick);
-        let submit = !self.pending.is_empty() && (due || self.batch.is_none());
+        let submit = !self.navigation.pending.is_empty() && (due || self.navigation.batch.is_none());
 
         if !due && !submit {
             return;
         }
 
-        self.measure("flow_fields", |g| {
-            if due {
-                g.apply_batch();
-            }
-            if submit {
-                g.submit_batch();
-            }
-        });
+        if due { self.apply_batch(); }
+        if submit { self.submit_batch(); }
     }
 
     fn apply_batch(&mut self) {
-        let Some(batch) = self.batch.take() else {
+        let Some(batch) = self.navigation.batch.take() else {
             return;
         };
 
         let fields = batch.fields.try_recv().unwrap_or_else(|_| {
-            self.waits += 1;
+            self.navigation.waits += 1;
             batch.fields.recv().expect("flow field job died")
         });
-        self.batches += 1;
+        self.navigation.batches += 1;
 
         for (id, flow) in fields {
             // the order may have been cancelled while its field was being built
-            if self.orders.contains_key(&id) {
-                self.flows.insert(id, flow);
+            if self.navigation.orders.contains_key(&id) {
+                self.navigation.flows.insert(id, flow);
             }
         }
     }
@@ -218,17 +212,17 @@ impl Game {
         use rayon::prelude::*;
 
         // units waiting for a first field go ahead of refreshes
-        self.pending
+        self.navigation.pending
             .make_contiguous()
-            .sort_by_key(|id| self.flows.contains_key(id));
-        let count = self.pending.len().min(MAX_BATCH);
-        let ids: Vec<_> = self.pending.drain(..count).collect();
+            .sort_by_key(|id| self.navigation.flows.contains_key(id));
+        let count = self.navigation.pending.len().min(MAX_BATCH);
+        let ids: Vec<_> = self.navigation.pending.drain(..count).collect();
 
         let map = Arc::new(self.map.clone());
         let jobs: Vec<_> = ids
             .into_iter()
             .map(|id| {
-                let destination = self.orders[&id].destination;
+                let destination = self.navigation.orders[&id].destination;
 
                 FlowJob {
                     order: id,
@@ -270,7 +264,7 @@ impl Game {
             let _ = sender.send(built);
         });
 
-        self.batch = Some(FlowBatch {
+        self.navigation.batch = Some(FlowBatch {
             apply_tick: self.tick + APPLY_DELAY,
             input_hash,
             fields,
@@ -282,7 +276,7 @@ impl Game {
     /// apply ticks, so the result is deterministic
     fn crowd_load(&mut self, order: OrderId, destination: SimVec2) -> Vec<u32> {
         let mut load = vec![0u32; self.map.tiles.get_tile_count()];
-        let flow = self.flows.get(&order);
+        let flow = self.navigation.flows.get(&order);
         let crowd = self.crowd;
 
         for (pos, vel, tasks) in self.entities.query_mut::<(&Position, &Velocity, &Tasks)>() {
@@ -359,7 +353,7 @@ mod tests {
             SimVec2::from_ints(20, 40),
             &vec![0; game.map.tiles.get_tile_count()],
         );
-        game.flows.insert(0, back);
+        game.navigation.flows.insert(0, back);
         assert_eq!(game.crowd_load(0, goal)[i], LOAD_SCALE);
     }
 

@@ -47,7 +47,7 @@ fn two_peers_stay_identical() {
                         });
                         // Queue the player's own producer, then try another team's producer.
                         for owner in [player, (player + 1) % world.teams.len()] {
-                            let building = world.game.buildings().iter().find(|b| b.team == world.teams[owner] && matches!(b.kind, BuildingKind::Producer { .. })).unwrap().id;
+                            let building = world.game.buildings().find(|b| b.team == world.teams[owner] && matches!(b.kind, BuildingKind::Producer { .. })).unwrap().id;
                             client.send_command(&Command::QueueBuildingTasks {
                                 team: world.teams[player], buildings: vec![building, building], task: BuildingTask::MakeUnit, count: 3,
                             });
@@ -76,9 +76,9 @@ fn two_peers_stay_identical() {
         for player in 0..2 {
             let center = SimVec2::from_ints(80 + 80 * player as i32, 80);
             let min = world.game.building_min(center);
-            assert!(world.game.buildings().iter().any(|b| b.team == world.teams[player] && b.min == min));
+            assert!(world.game.buildings().any(|b| b.team == world.teams[player] && b.min == min));
             let spoofed = world.game.building_min(SimVec2::from_ints(80 + 80 * player as i32, 160));
-            assert!(!world.game.buildings().iter().any(|b| b.min == spoofed));
+            assert!(!world.game.buildings().any(|b| b.min == spoofed));
         }
     }
     assert_eq!(hashes[0], hashes[1]);
@@ -112,14 +112,14 @@ fn seeded_two_player_match_starts_with_only_two_bases() {
                 while hashes.len() < 65 && client.step(world) {
                     hashes.push(world.game.state_hash());
                     if hashes.len() == 5 {
-                        let producer = world.game.buildings().iter().find(|b| b.team == team && matches!(b.kind, BuildingKind::Producer { .. })).unwrap();
+                        let producer = world.game.buildings().find(|b| b.team == team && matches!(b.kind, BuildingKind::Producer { .. })).unwrap();
                         let id = producer.id;
                         let rally = producer.min + SimVec2::from_ints(16, 48);
                         client.send_command(&Command::Rally { team, buildings:vec![id], destination:rally });
                         client.send_command(&Command::QueueBuildingTasks { team, buildings:vec![id], task:BuildingTask::MakeUnit, count:1 });
                     }
                     if hashes.len() == 55 && player == 0 {
-                        let hq = world.game.buildings().iter().find(|b| b.team == team && matches!(b.kind, BuildingKind::Headquarters)).unwrap().id;
+                        let hq = world.game.buildings().find(|b| b.team == team && matches!(b.kind, BuildingKind::Headquarters)).unwrap().id;
                         client.send_command(&Command::DeleteBuildings { team, buildings:vec![hq] });
                     }
                 }

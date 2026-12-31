@@ -166,7 +166,7 @@ pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) ->
     match &mut command {
         Command::Order { units, .. } | Command::AttackMove { units, .. } | Command::AttackTarget { units, .. } | Command::ClearOrders { units } => {
             units.retain(|&unit| {
-                game.entities
+                game.entities.satisfies::<&crate::game::Unit>(unit) && game.entities
                     .get::<&TeamMember>(unit)
                     .is_ok_and(|member| member.0 == team)
             });

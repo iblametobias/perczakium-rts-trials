@@ -22,12 +22,6 @@ pub struct Velocity(pub SimVec2);
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Mass(pub SimScalar);
 
-#[derive(Debug, Clone, Copy)]
-pub struct TeamMember(pub hecs::Entity);
-
-#[derive(Debug, Clone, Copy)]
-pub struct Team;
-
 /// What a unit has been told to do, oldest first
 #[derive(Default, Debug, Clone)]
 pub struct Tasks {

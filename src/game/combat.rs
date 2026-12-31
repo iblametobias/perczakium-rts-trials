@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    Building, BuildingId, Collider, Game, Position, Tasks, TeamMember, determinism::hash_vec2, units::PostPhase,
+    Building, Collider, Game, Position, Tasks, TeamMember, determinism::hash_vec2, units::PostPhase,
 };
 
 /// Cell size of the units index used to find targets
@@ -159,26 +159,28 @@ impl SpacialyIndexable for Target {
     };
 }
 
+// Derived geometry only. Avoid per-attacker ECS borrows in the parallel scan.
+struct BuildingTarget {
+    id: hecs::Entity,
+    team: hecs::Entity,
+    min: SimVec2,
+    max: SimVec2,
+}
+
 struct Attacker {
     me: Target,
     weapons: Weapons,
-    target: Option<AttackTarget>,
+    target: Option<hecs::Entity>,
     attacking_move: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AttackTarget {
-    Unit(hecs::Entity),
-    Building(BuildingId),
-}
-
 enum Action {
-    Melee(AttackTarget, Attack),
+    Melee(hecs::Entity, Attack),
     Shoot(SimVec2, Ranged),
 }
 
 struct Hit {
-    target: AttackTarget,
+    target: hecs::Entity,
     damage: SimScalar,
 }
 
@@ -190,13 +192,13 @@ fn acquire(
     attack: &Attack,
     path_radius: SimScalar,
     max_radius: SimScalar,
-    target: Option<AttackTarget>,
+    target: Option<hecs::Entity>,
 ) -> Option<Target> {
     let mut best: Option<(SimScalar, Target)> = None;
     let reach = attack.range + me.radius + max_radius;
 
     index.for_each_near(me.position, reach, |other| {
-        if other.team == me.team || target.is_some_and(|t| t != AttackTarget::Unit(other.entity)) {
+        if other.team == me.team || target.is_some_and(|t| t != other.entity) {
             return;
         }
         let d2 = me.position.distance_squared(other.position);
@@ -225,18 +227,18 @@ fn acquire(
 
 /// Find an enemy building in range with a clear path to its actual footprint.
 fn acquire_building(
-    buildings: &[Building],
-    tiles: &BTreeMap<usize, BuildingId>,
+    buildings: &[BuildingTarget],
+    tiles: &BTreeMap<usize, hecs::Entity>,
     map: &Map,
     me: &Target,
     attack: &Attack,
     path_radius: SimScalar,
-    target: Option<AttackTarget>,
-) -> Option<(BuildingId, SimVec2)> {
+    target: Option<hecs::Entity>,
+) -> Option<(hecs::Entity, SimVec2)> {
     let mut best = None;
     for b in buildings {
-        if b.team == me.team || target.is_some_and(|t| t != AttackTarget::Building(b.id)) { continue; }
-        let max = b.max();
+        if b.team == me.team || target.is_some_and(|t| t != b.id) { continue; }
+        let max = b.max;
         let nearest = me.position.clamp(b.min, max);
         let delta = me.position - nearest;
         let far = attack.range + me.radius;
@@ -261,8 +263,8 @@ fn acquire_building(
 fn choose(
     index: &SpacialIndex<Target>,
     map: &Map,
-    buildings: &[Building],
-    tiles: &BTreeMap<usize, BuildingId>,
+    buildings: &[BuildingTarget],
+    tiles: &BTreeMap<usize, hecs::Entity>,
     attacker: &Attacker,
     max_radius: SimScalar,
 ) -> Option<Action> {
@@ -270,9 +272,9 @@ fn choose(
 
     if let Some(melee) = weapons.melee {
         let target = acquire(index, map, me, &melee, s!(0), max_radius, *target)
-            .map(|t| AttackTarget::Unit(t.entity))
+            .map(|t| t.entity)
             .or_else(|| acquire_building(buildings, tiles, map, me, &melee, s!(0), *target)
-                .map(|(id, _)| AttackTarget::Building(id)));
+                .map(|(id, _)| id));
         if let Some(target) = target {
             return Some(Action::Melee(target, melee));
         }
@@ -334,15 +336,15 @@ fn sweep_box(p: SimVec2, d: SimVec2, min: SimVec2, max: SimVec2) -> Option<i64> 
 /// boxes and four corner circles
 fn sweep_walls(
     map: &Map,
-    building_tiles: &BTreeMap<usize, BuildingId>,
+    building_tiles: &BTreeMap<usize, hecs::Entity>,
     p: SimVec2,
     d: SimVec2,
     radius: SimScalar,
-) -> Option<(i64, Option<BuildingId>)> {
+) -> Option<(i64, Option<hecs::Entity>)> {
     let grow = SimVec2::splat(radius);
     let a = map.tiles.position_to_tile(p.min(p + d) - grow);
     let b = map.tiles.position_to_tile(p.max(p + d) + grow);
-    let mut first: Option<(i64, Option<BuildingId>)> = None;
+    let mut first: Option<(i64, Option<hecs::Entity>)> = None;
 
     for y in a.y..=b.y {
         for x in a.x..=b.x {
@@ -377,7 +379,7 @@ pub fn splash_damage(damage: SimScalar, distance_squared: SimScalar) -> SimScala
     div(damage * reference, distance_squared.max(reference))
 }
 
-fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Body>, entities: &hecs::World, buildings: &[Building], hits: &mut Vec<Hit>) {
+fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Body>, entities: &hecs::World, buildings: &[BuildingTarget], hits: &mut Vec<Hit>) {
     let radius = TILE_SIZE * s!(4.24264);
     let mut nearby = Vec::new();
     grid.for_each_near(impact, radius, |body| {
@@ -388,35 +390,36 @@ fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Bo
         }
     });
     nearby.sort_unstable_by_key(|(id, _)| *id);
-    for (id, d2) in nearby { hits.push(Hit { target: AttackTarget::Unit(id), damage: splash_damage(shot.damage, d2) }); }
+    for (id, d2) in nearby { hits.push(Hit { target: id, damage: splash_damage(shot.damage, d2) }); }
     for b in buildings {
-        let d2 = impact.distance_squared(impact.clamp(b.min, b.max()));
+        let d2 = impact.distance_squared(impact.clamp(b.min, b.max));
         if b.team != shot.team && d2 <= radius * radius {
-            hits.push(Hit { target: AttackTarget::Building(b.id), damage: splash_damage(shot.damage, d2) });
+            hits.push(Hit { target: b.id, damage: splash_damage(shot.damage, d2) });
         }
     }
 }
 
 impl Game {
-    pub fn attack_target_at(&self, team: hecs::Entity, point: SimVec2, reach: SimScalar) -> Option<AttackTarget> {
-        self.buildings.iter().find(|b| b.team != team && point.x >= b.min.x && point.y >= b.min.y && point.x < b.max().x && point.y < b.max().y)
-            .map(|b| AttackTarget::Building(b.id)).or_else(|| {
+    pub fn attack_target_at(&self, team: hecs::Entity, point: SimVec2, reach: SimScalar) -> Option<hecs::Entity> {
+        self.building_sites().into_iter().find(|b| b.team != team && point.x >= b.min.x && point.y >= b.min.y && point.x < b.max().x && point.y < b.max().y)
+            .map(|b| b.id).or_else(|| {
                 self.entities.query::<(hecs::Entity, &Position, &Collider, &TeamMember, &Health)>().iter()
                     .filter(|(_, p, c, t, _)| t.0 != team && p.0.distance_squared(point) <= c.radius.max(reach) * c.radius.max(reach))
                     .min_by_key(|(id, p, ..)| (p.0.distance_squared(point), *id))
-                    .map(|(id, ..)| AttackTarget::Unit(id))
+                    .map(|(id, ..)| id)
             })
     }
 
-    pub(super) fn target_info(&self, target: AttackTarget) -> Option<(hecs::Entity, SimVec2)> {
-        match target {
-            AttackTarget::Unit(id) => Some((self.entities.get::<&TeamMember>(id).ok()?.0, self.entities.get::<&Position>(id).ok()?.0)),
-            AttackTarget::Building(id) => self.building(id).map(|b| (b.team, (b.min + b.max()) / s!(2))),
+    pub(super) fn target_info(&self, target: hecs::Entity) -> Option<(hecs::Entity, SimVec2)> {
+        if let Some(b) = super::building::building_site(&self.entities, target) {
+            return Some((b.team, (b.min + b.max()) / s!(2)));
         }
+        if !self.entities.satisfies::<(&super::Unit, &Health)>(target) { return None; }
+        Some((self.entities.get::<&TeamMember>(target).ok()?.0, self.entities.get::<&Position>(target).ok()?.0))
     }
 
     pub fn projectiles(&self) -> &[Projectile] {
-        &self.projectiles
+        &self.combat_state.projectiles
     }
 
     pub(super) fn combat(&mut self) {
@@ -435,8 +438,9 @@ impl Game {
             .collect();
         targets.sort_unstable_by_key(|t| t.entity);
         let max_radius = targets.iter().map(|t| t.radius).max().unwrap_or_default();
-        self.target_grid.rebuild(targets);
+        self.combat_state.target_grid.rebuild(targets);
 
+        let eliminated: BTreeSet<_> = self.entities.query::<(hecs::Entity, &super::Eliminated)>().iter().map(|(id, _)| id).collect();
         let mut attackers = Vec::new();
         for (entity, pos, col, team, weapons, tasks, rotation) in self.entities.query_mut::<(
             hecs::Entity,
@@ -454,11 +458,11 @@ impl Game {
             let holding = tasks
                 .active_post()
                 .is_some_and(|post| post.phase == PostPhase::Hold);
-            let order = tasks.queue.front().and_then(|id| self.orders.get(id));
+            let order = tasks.queue.front().and_then(|id| self.navigation.orders.get(id));
             let attack = order.is_some_and(|o| o._attack);
             tasks.engaged = false;
             rotation.aim = None;
-            if !self.eliminated.contains(&team.0) && (idle || holding || attack) {
+            if !eliminated.contains(&team.0) && (idle || holding || attack) {
                 attackers.push(Attacker {
                     me: Target {
                         position: pos.0,
@@ -475,10 +479,13 @@ impl Game {
         attackers.sort_unstable_by_key(|a| a.me.entity);
 
         // targeting only reads, and collect keeps the order
-        let (index, map, buildings, tiles) = (&self.target_grid, &self.map, &self.buildings, &self.building_tiles);
+        let buildings: Vec<_> = self.building_sites().into_iter().map(|b| BuildingTarget {
+            id: b.id, team: b.team, min: b.min, max: b.max(),
+        }).collect();
+        let (index, map, tiles) = (&self.combat_state.target_grid, &self.map, &self.navigation.building_tiles);
         let actions: Vec<Option<Action>> = attackers
             .par_iter()
-            .map(|attacker| choose(index, map, buildings, tiles, attacker, max_radius))
+            .map(|attacker| choose(index, map, &buildings, tiles, attacker, max_radius))
             .collect();
 
         let mut hits = Vec::new();
@@ -486,7 +493,7 @@ impl Game {
             let Some(action) = action else { continue };
             let me = attacker.me;
             let (weapons, tasks, rotation) = self.entities.query_one_mut::<(&mut Weapons, &mut Tasks, &mut super::Rotation)>(me.entity).expect("attacker weapons");
-            tasks.engaged = tasks.queue.front().and_then(|id| self.orders.get(id)).is_some_and(|o| o._attack);
+            tasks.engaged = tasks.queue.front().and_then(|id| self.navigation.orders.get(id)).is_some_and(|o| o._attack);
             match action {
                 Action::Melee(target, attack) => {
                     if weapons.melee_cooldown != 0 { continue; }
@@ -508,7 +515,7 @@ impl Game {
                     if direction == SimVec2::ZERO {
                         direction = SimVec2::X;
                     }
-                    self.projectiles.push(Projectile {
+                    self.combat_state.projectiles.push(Projectile {
                         position: me.position,
                         previous: me.position,
                         velocity: direction * ranged.speed,
@@ -522,16 +529,16 @@ impl Game {
             }
         }
 
-        self.move_projectiles(max_radius, &mut hits);
+        self.move_projectiles(max_radius, &buildings, &mut hits);
         self.apply_hits(hits);
     }
 
-    fn move_projectiles(&mut self, max_radius: SimScalar, hits: &mut Vec<Hit>) {
-        let (grid, map, entities) = (&self.spacial_grid, &self.map, &self.entities);
-        let (building_tiles, buildings) = (&self.building_tiles, &self.buildings);
+    fn move_projectiles(&mut self, max_radius: SimScalar, buildings: &[BuildingTarget], hits: &mut Vec<Hit>) {
+        let (grid, map, entities) = (&self.physics.spacial_grid, &self.map, &self.entities);
+        let building_tiles = &self.navigation.building_tiles;
         let border = self.map_border;
 
-        self.projectiles.retain_mut(|shot| {
+        self.combat_state.projectiles.retain_mut(|shot| {
             let step = shot.velocity * TICK_DT;
             let wall = sweep_walls(map, building_tiles, shot.position, step, shot.radius);
 
@@ -565,7 +572,7 @@ impl Game {
                 if shot.splash {
                     splash_hits(shot, shot.position + step * SimScalar::from_bits(t), grid, entities, buildings, hits);
                 } else {
-                    hits.push(Hit { target: AttackTarget::Unit(target), damage: shot.damage });
+                    hits.push(Hit { target: target, damage: shot.damage });
                 }
                 return false;
             }
@@ -576,7 +583,7 @@ impl Game {
                     && let Ok(i) = buildings.binary_search_by_key(&id, |b| b.id)
                     && buildings[i].team != shot.team
                 {
-                    hits.push(Hit { target: AttackTarget::Building(id), damage: shot.damage });
+                    hits.push(Hit { target: id, damage: shot.damage });
                 }
                 return false;
             }
@@ -593,13 +600,11 @@ impl Game {
     fn apply_hits(&mut self, hits: Vec<Hit>) {
         let mut dead = BTreeSet::new();
         for hit in hits {
-            let target = match hit.target {
-                AttackTarget::Building(id) => {
-                    self.damage_building(id, hit.damage);
-                    continue;
-                }
-                AttackTarget::Unit(id) => id,
-            };
+            let target = hit.target;
+            if self.entities.satisfies::<&Building>(target) {
+                self.damage_building(target, hit.damage);
+                continue;
+            }
             let Ok(health) = self.entities.query_one_mut::<&mut Health>(target) else {
                 continue;
             };

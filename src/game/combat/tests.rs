@@ -71,7 +71,7 @@ fn ranged_respects_min_range_and_friends() {
     assert_eq!(health(&game, far), s!(100));
 
     game.entities.despawn(close).unwrap();
-    game.projectiles.clear();
+    game.combat_state.projectiles.clear();
     run(&mut game, 20);
     assert_eq!(health(&game, friend), s!(100));
     assert!(health(&game, far) < s!(100));
@@ -171,7 +171,7 @@ fn hash_covers_combat_state() {
         .unwrap()
         .ranged_cooldown = 3;
     changed(&game);
-    game.projectiles.push(Projectile {
+    game.combat_state.projectiles.push(Projectile {
         splash: false,
         position: SimVec2::ZERO,
         previous: SimVec2::ZERO,
@@ -227,7 +227,7 @@ fn melee_and_ranged_damage_buildings_and_release_their_tiles() {
         // min x=96, min y=88; the attacker is outside the footprint.
         let center = SimVec2::from_ints(112, 104);
         assert!(game.place_building(b, center, BuildingType::Warehouse.kind(20)));
-        let id = game.buildings()[0].id;
+        let id = game.buildings().next().unwrap().id;
         unit(&mut game, a, x, weapons);
         run(&mut game, 12);
         assert!(game.building(id).unwrap().health.current < s!(300));
@@ -243,10 +243,10 @@ fn wall_shields_buildings_and_friendly_buildings_are_not_targeted() {
     let (mut game, a, b) = game();
     let center = SimVec2::from_ints(136, 104);
     assert!(game.place_building(b, center, BuildingType::Warehouse.kind(20)));
-    let id = game.buildings()[0].id;
+    let id = game.buildings().next().unwrap().id;
     let friendly_center = SimVec2::from_ints(64, 104);
     assert!(game.place_building(a, friendly_center, BuildingType::Warehouse.kind(20)));
-    let friendly = game.buildings()[1].id;
+    let friendly = game.buildings().nth(1).unwrap().id;
     unit(&mut game, a, 88, SHOOTER);
     game.set_tile(SimVec2::from_ints(104, 100), crate::map::Tile::Wall);
     run(&mut game, 20);
@@ -275,7 +275,7 @@ fn explicit_target_ignores_closer_enemy_and_finishes_on_death() {
     game.entities.insert_one(closer, NONE).unwrap();
     let enemy = unit(&mut game, b, 90, NONE);
     game.entities.get::<&mut Health>(enemy).unwrap().current = s!(10);
-    game.attack_target(vec![attacker], AttackTarget::Unit(enemy), false);
+    game.attack_target(vec![attacker], enemy, false);
     run(&mut game, 9);
     assert!(!game.entities.contains(enemy));
     assert_eq!(health(&game, closer), s!(100));

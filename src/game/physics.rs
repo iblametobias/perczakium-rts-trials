@@ -84,18 +84,18 @@ impl Game {
     }
 
     pub(super) fn steer_and_integrate(&mut self, dt: SimScalar) {
-        let grid = &self.spacial_grid;
-        let flows = &self.flows;
-        let economic = &self.economic;
-        let deposits = &self.deposits;
-        let buildings = &self.buildings;
-        let orders = &self.orders;
+        let grid = &self.physics.spacial_grid;
+        let flows = &self.navigation.flows;
+        let economic = &self.navigation.economic;
+        let deposits = &self.economy_state.deposits;
+        let world = &self.entities;
+        let orders = &self.navigation.orders;
         let map = &self.map;
 
         use rayon::prelude::*;
 
         self.entities
-            .query_mut::<(
+            .query::<(
                 hecs::Entity,
                 &mut Position,
                 &mut Velocity,
@@ -106,7 +106,7 @@ impl Game {
                 &mut Tasks,
                 &mut super::Rotation,
             )>()
-            .into_iter_batched(256)
+            .iter_batched(256)
             .par_bridge()
             .for_each(|batch| {
                 for (this, pos, vel, mass, thrust, drag, col, tasks, rotation) in batch {
@@ -122,7 +122,7 @@ impl Game {
                     let post = tasks.active_post();
                     let task = match post {
                         _ if tasks.engaged => SimVec2::ZERO,
-                        _ if tasks.economy.is_some() => economic.steer(tasks.economy.unwrap(), map, pos.0, col.radius, deposits, buildings),
+                        _ if tasks.economy.is_some() => economic.steer(tasks.economy.unwrap(), map, pos.0, col.radius, deposits, world),
                         Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Seek => {
                             ((post.position - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1.0))
@@ -235,10 +235,10 @@ impl Game {
     }
 
     pub(super) fn resolve_collisions(&mut self) {
-        self.pairs.clear();
-        let values = self.spacial_grid.values();
-        let pairs = &mut self.pairs;
-        self.spacial_grid.for_each_pair(|i, j| {
+        self.physics.pairs.clear();
+        let values = self.physics.spacial_grid.values();
+        let pairs = &mut self.physics.pairs;
+        self.physics.spacial_grid.for_each_pair(|i, j| {
             let (a, b) = (&values[i], &values[j]);
             let reach = a
                 .radius
@@ -253,20 +253,20 @@ impl Game {
         });
 
         for _ in 0..COLLISION_ITERATIONS {
-            let values = self.spacial_grid.values_mut();
-            for (i, j) in self.pairs.iter().map(|&(i, j)| (i as usize, j as usize)) {
+            let values = self.physics.spacial_grid.values_mut();
+            for (i, j) in self.physics.pairs.iter().map(|&(i, j)| (i as usize, j as usize)) {
                 let (l, r) = values.split_at_mut(j);
                 Self::solve_pair(&mut l[i], &mut r[0]);
             }
 
-            for (b, home) in self.spacial_grid.values_with_home_mut() {
+            for (b, home) in self.physics.spacial_grid.values_with_home_mut() {
                 let p = home + (b.position - home).clamp_length_max(MAX_SOLVER_DRIFT);
                 let r = SimVec2::splat(b.radius);
                 b.position = self.map.collide(p, b.radius).clamp(r, self.map_border - r);
             }
         }
 
-        for b in self.spacial_grid.values() {
+        for b in self.physics.spacial_grid.values() {
             if let Ok((pos, vel)) = self
                 .entities
                 .query_one_mut::<(&mut Position, &mut Velocity)>(b.entity)
@@ -304,7 +304,7 @@ impl Game {
             .collect();
         // Stable entity order fixes neighbour traversal and collision pair order.
         bodies.sort_unstable_by_key(|body| body.entity);
-        self.spacial_grid.rebuild(bodies);
+        self.physics.spacial_grid.rebuild(bodies);
     }
 }
 

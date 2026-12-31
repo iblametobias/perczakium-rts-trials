@@ -53,14 +53,14 @@ fn late_field_is_waited_for() {
     game.update();
 
     // hand the real result over long after its tick is reached
-    let real = game.batch.take().unwrap();
+    let real = game.navigation.batch.take().unwrap();
     let (sender, fields) = mpsc::channel();
     std::thread::spawn(move || {
         let built = real.fields.recv().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         sender.send(built).unwrap();
     });
-    game.batch = Some(FlowBatch {
+    game.navigation.batch = Some(FlowBatch {
         apply_tick: real.apply_tick,
         input_hash: real.input_hash,
         fields,
@@ -81,10 +81,10 @@ fn unfinished_field_can_be_waited_out() {
     game.update();
 
     // hold the result back until the test releases it
-    let real = game.batch.take().unwrap();
+    let real = game.navigation.batch.take().unwrap();
     let built = real.fields.recv().unwrap();
     let (sender, fields) = mpsc::channel();
-    game.batch = Some(FlowBatch {
+    game.navigation.batch = Some(FlowBatch {
         apply_tick: real.apply_tick,
         input_hash: real.input_hash,
         fields,
@@ -227,7 +227,7 @@ fn a_new_order_replaces_the_queue_and_clearing_stops() {
         game.update();
     }
     assert!(position(&game, unit).distance(rest) < s!(0.01));
-    assert!(game.orders.is_empty() && game.flows.is_empty());
+    assert!(game.navigation.orders.is_empty() && game.navigation.flows.is_empty());
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn many_orders_are_built_over_several_batches() {
         game.update();
     }
 
-    assert_eq!(game.flows.len(), units.len());
+    assert_eq!(game.navigation.flows.len(), units.len());
 }
 
 /// Orders, cancellations and wall edits while batches are in flight
@@ -436,7 +436,7 @@ fn commands_are_applied_only_at_their_tick_in_submission_order() {
     assert_eq!(queued(&game, unit), 0);
     game.update();
     assert_eq!(queued(&game, unit), 0);
-    assert!(game.orders.is_empty());
+    assert!(game.navigation.orders.is_empty());
     assert!(
         game.queue_command(2, Command::ClearOrders { units: vec![unit] })
             .is_err()
@@ -559,7 +559,7 @@ fn slots_are_open_apart_and_in_sight() {
         let destination = SimVec2::from_ints(destination.0, destination.1);
         game.order(units.iter().copied(), destination, false);
 
-        let anchor = game.orders[&0].anchor;
+        let anchor = game.navigation.orders[&0].anchor;
         assert_valid_posts(&game, &units, anchor);
     }
 }
@@ -730,7 +730,7 @@ fn a_wall_built_over_a_post_forms_the_order_up_again() {
     game.set_tile(covered, Tile::Wall);
     run(&mut game, 600);
 
-    let anchor = game.orders[&0].anchor;
+    let anchor = game.navigation.orders[&0].anchor;
     assert_valid_posts(&game, &units, anchor);
     assert!(holding(&game, &units) >= units.len() * 95 / 100);
 }
@@ -784,4 +784,34 @@ fn state_hash_covers_posts() {
         .unwrap()
         .position += SimVec2::X;
     assert_ne!(before, game.state_hash());
+}
+
+#[test]
+fn game_profilers_are_lazy_and_reusable_after_drain() {
+    let mut game = Game::new(SimVec2::from_ints(64, 64));
+    assert!(game.take_profilers().is_empty());
+    let mut calls = 0;
+    let team = measure!(game, spawn_team());
+    let unit = measure!(game, spawn_unit({
+        calls += 1;
+        SimVec2::from_ints(16, 16)
+    }, TeamMember(team)));
+    assert_eq!(calls, 1);
+    assert!(game.entities.contains(unit));
+    for _ in 0..2 { game.update(); }
+    let before = game.state_hash();
+    let profiles = game.take_profilers();
+    assert_eq!(game.state_hash(), before);
+    assert_eq!(profiles["spawn_team"].sample_count(), 1);
+    assert_eq!(profiles["spawn_unit"].sample_count(), 1);
+    assert_eq!(profiles["rebuild_spacial_grid"].sample_count(), 6);
+    assert_eq!(profiles["resolve_collisions"].sample_count(), 4);
+    assert_eq!(profiles["update_flow_fields"].sample_count(), 2);
+    assert!(game.take_profilers().is_empty());
+
+    game.update();
+    let profiles = game.take_profilers();
+    assert_eq!(profiles["rebuild_spacial_grid"].sample_count(), 3);
+    assert_eq!(profiles["update_economic_fields"].sample_count(), 1);
+    assert!(!profiles.contains_key("spawn_team"));
 }

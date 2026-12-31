@@ -3,7 +3,7 @@ use std::{error::Error, fmt};
 
 use crate::map::Tile;
 
-use super::{BuildingId, BuildingTask, BuildingType, Game};
+use super::{BuildingTask, BuildingType, Game};
 
 /// A state-changing player action scheduled for a simulation tick.
 #[derive(Debug, Clone)]
@@ -14,9 +14,9 @@ pub enum Command {
         append: bool,
     },
     AttackMove { units: Vec<hecs::Entity>, destination: SimVec2, append: bool },
-    AttackTarget { units: Vec<hecs::Entity>, target: super::AttackTarget, append: bool },
-    Rally { team: hecs::Entity, buildings: Vec<BuildingId>, destination: SimVec2 },
-    DeleteBuildings { team: hecs::Entity, buildings: Vec<BuildingId> },
+    AttackTarget { units: Vec<hecs::Entity>, target: hecs::Entity, append: bool },
+    Rally { team: hecs::Entity, buildings: Vec<hecs::Entity>, destination: SimVec2 },
+    DeleteBuildings { team: hecs::Entity, buildings: Vec<hecs::Entity> },
     ClearOrders {
         units: Vec<hecs::Entity>,
     },
@@ -32,8 +32,8 @@ pub enum Command {
         center: SimVec2,
         kind: BuildingType,
     },
-    QueueBuildingTask { team: hecs::Entity, building: BuildingId, task: BuildingTask },
-    QueueBuildingTasks { team: hecs::Entity, buildings: Vec<BuildingId>, task: BuildingTask, count: u8 },
+    QueueBuildingTask { team: hecs::Entity, building: hecs::Entity, task: BuildingTask },
+    QueueBuildingTasks { team: hecs::Entity, buildings: Vec<hecs::Entity>, task: BuildingTask, count: u8 },
     SetTile {
         position: SimVec2,
         tile: Tile,
@@ -92,7 +92,7 @@ impl Game {
             });
         }
         command.canonicalize();
-        self.commands.entry(tick).or_default().push(command);
+        self.command_buffer.queued.entry(tick).or_default().push(command);
         Ok(())
     }
 
@@ -106,7 +106,7 @@ impl Game {
     }
 
     pub(super) fn apply_commands(&mut self) {
-        let Some(commands) = self.commands.remove(&self.tick) else {
+        let Some(commands) = self.command_buffer.queued.remove(&self.tick) else {
             return;
         };
         for command in commands {

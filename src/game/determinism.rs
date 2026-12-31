@@ -79,9 +79,9 @@ impl Game {
         self.tick.hash(&mut hash);
         hash_vec2(self.map_border, &mut hash);
         self.map.hash_state(&mut hash);
-        self.map_dirty.hash(&mut hash);
-        self.deposits.len().hash(&mut hash);
-        for d in &self.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); }
+        self.navigation.map_dirty.hash(&mut hash);
+        self.economy_state.deposits.len().hash(&mut hash);
+        for d in &self.economy_state.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); }
 
         let mut teams: Vec<_> = self
             .entities
@@ -93,6 +93,9 @@ impl Game {
         (teams.len() as u64).hash(&mut hash);
         for id in teams {
             id.to_bits().get().hash(&mut hash);
+            self.resources(id).hash(&mut hash);
+            self.entities.satisfies::<&super::Participant>(id).hash(&mut hash);
+            self.entities.satisfies::<&super::Eliminated>(id).hash(&mut hash);
         }
 
         let mut entities: Vec<_> = self
@@ -173,37 +176,16 @@ impl Game {
             }
         }
 
-        (self.projectiles.len() as u64).hash(&mut hash);
-        for projectile in &self.projectiles {
+        (self.combat_state.projectiles.len() as u64).hash(&mut hash);
+        for projectile in &self.combat_state.projectiles {
             projectile.hash_state(&mut hash);
         }
 
-        // The default keeps older building-free replay hashes unchanged.
-        if self.building_unit_cap != 800 {
-            self.building_unit_cap.hash(&mut hash);
-        }
-
-        // skipped without buildings, so their replays keep their hashes
-        if self.next_building_id != 0 || !self.resources.is_empty() {
-            self.next_building_id.hash(&mut hash);
-            (self.buildings.len() as u64).hash(&mut hash);
-            for building in &self.buildings {
-                building.hash_state(&mut hash);
-            }
-            self.resources.len().hash(&mut hash);
-            for (team, amount) in &self.resources {
-                team.to_bits().get().hash(&mut hash);
-                amount.hash(&mut hash);
-            }
-        }
-
-        for set in [&self.participants, &self.eliminated] {
-            set.len().hash(&mut hash);
-            for id in set { id.to_bits().get().hash(&mut hash); }
-        }
-        self.next_order.hash(&mut hash);
-        (self.orders.len() as u64).hash(&mut hash);
-        for (&id, order) in &self.orders {
+        self.building_unit_cap.hash(&mut hash);
+        self.hash_buildings(&mut hash);
+        self.navigation.next_order.hash(&mut hash);
+        (self.navigation.orders.len() as u64).hash(&mut hash);
+        for (&id, order) in &self.navigation.orders {
             id.hash(&mut hash);
             hash_vec2(order.destination, &mut hash);
             order.arrival_radius.to_bits().hash(&mut hash);
@@ -213,21 +195,21 @@ impl Game {
             hash_vec2(order.anchor, &mut hash);
             order.seek_radius.to_bits().hash(&mut hash);
         }
-        self.repath_cursor.hash(&mut hash);
-        (self.pending.len() as u64).hash(&mut hash);
-        for id in &self.pending {
+        self.navigation.repath_cursor.hash(&mut hash);
+        (self.navigation.pending.len() as u64).hash(&mut hash);
+        for id in &self.navigation.pending {
             id.hash(&mut hash);
         }
 
-        let mut flow_ids: Vec<_> = self.flows.keys().copied().collect();
+        let mut flow_ids: Vec<_> = self.navigation.flows.keys().copied().collect();
         flow_ids.sort_unstable();
         (flow_ids.len() as u64).hash(&mut hash);
         for id in flow_ids {
             id.hash(&mut hash);
-            self.flows[&id].hash_state(&mut hash);
+            self.navigation.flows[&id].hash_state(&mut hash);
         }
-        self.economic.hash_state(&mut hash);
-        if let Some(batch) = &self.batch {
+        self.navigation.economic.hash_state(&mut hash);
+        if let Some(batch) = &self.navigation.batch {
             1u8.hash(&mut hash);
             batch.apply_tick.hash(&mut hash);
             batch.input_hash.hash(&mut hash);
@@ -235,8 +217,8 @@ impl Game {
             0u8.hash(&mut hash);
         }
 
-        (self.commands.len() as u64).hash(&mut hash);
-        for (&tick, commands) in &self.commands {
+        (self.command_buffer.queued.len() as u64).hash(&mut hash);
+        for (&tick, commands) in &self.command_buffer.queued {
             tick.hash(&mut hash);
             (commands.len() as u64).hash(&mut hash);
             for command in commands {

@@ -23,7 +23,7 @@ pub(super) struct Order {
     pub(super) destination: SimVec2,
     pub(super) arrival_radius: SimScalar,
     pub(super) _attack: bool,
-    pub(super) target: Option<super::AttackTarget>,
+    pub(super) target: Option<hecs::Entity>,
     /// The direction the formation faces
     pub(super) forward: SimVec2,
     /// The formation is built around this point
@@ -47,20 +47,20 @@ impl Game {
         self.order_with_attack(units, destination, append, true, None);
     }
 
-    pub fn attack_target(&mut self, mut units: Vec<hecs::Entity>, target: super::AttackTarget, append: bool) {
+    pub fn attack_target(&mut self, mut units: Vec<hecs::Entity>, target: hecs::Entity, append: bool) {
         let Some((owner, destination)) = self.target_info(target) else { return };
         units.retain(|&id| self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 != owner));
         self.order_with_attack(units, destination, append, true, Some(target));
     }
 
     pub(super) fn refresh_attack_targets(&mut self) {
-        let targets: Vec<_> = self.orders.iter().filter_map(|(&id, o)| o.target.map(|t| (id, t))).collect();
+        let targets: Vec<_> = self.navigation.orders.iter().filter_map(|(&id, o)| o.target.map(|t| (id, t))).collect();
         for (id, target) in targets {
             if let Some((_, destination)) = self.target_info(target) {
-                let order = self.orders.get_mut(&id).unwrap();
+                let order = self.navigation.orders.get_mut(&id).unwrap();
                 if self.map.tiles.position_to_tile(order.destination) != self.map.tiles.position_to_tile(destination) {
                     order.destination = destination;
-                    if !self.pending.contains(&id) { self.pending.push_back(id); }
+                    if !self.navigation.pending.contains(&id) { self.navigation.pending.push_back(id); }
                     self.form_up(id);
                 }
             } else {
@@ -73,7 +73,7 @@ impl Game {
         }
     }
 
-    fn order_with_attack(&mut self, units: impl IntoIterator<Item = hecs::Entity>, destination: SimVec2, append: bool, attack: bool, target: Option<super::AttackTarget>) {
+    fn order_with_attack(&mut self, units: impl IntoIterator<Item = hecs::Entity>, destination: SimVec2, append: bool, attack: bool, target: Option<hecs::Entity>) {
         assert!(
             destination.in_world_range(),
             "order outside supported world range"
@@ -82,8 +82,8 @@ impl Game {
             .into_iter()
             .filter(|&unit| {
                 self.entities
-                    .satisfies::<(&Tasks, &Position, &Collider)>(unit)
-                    && self.entities.get::<&TeamMember>(unit).is_ok_and(|t| !self.eliminated.contains(&t.0))
+                    .satisfies::<(&super::Unit, &Tasks, &Position, &Collider)>(unit)
+                    && self.entities.get::<&TeamMember>(unit).is_ok_and(|t| !self.is_eliminated(t.0))
             })
             .collect();
 
@@ -91,8 +91,8 @@ impl Game {
             return;
         }
 
-        let id = self.next_order;
-        self.next_order += 1;
+        let id = self.navigation.next_order;
+        self.navigation.next_order += 1;
 
         let arrival_radius = (ARRIVAL_PACKING
             .strict_mul(sqrt(SimScalar::strict_from_num(units.len()))))
@@ -115,7 +115,7 @@ impl Game {
             forward = SimVec2::X;
         }
 
-        self.orders.insert(
+        self.navigation.orders.insert(
             id,
             Order {
                 destination,
@@ -127,7 +127,7 @@ impl Game {
                 seek_radius: arrival_radius,
             },
         );
-        self.pending.push_back(id);
+        self.navigation.pending.push_back(id);
 
         for unit in units {
             if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) { worker.pause(); }
@@ -161,7 +161,7 @@ impl Game {
             return;
         }
 
-        let order = self.orders.get_mut(&id).expect("queued order");
+        let order = self.navigation.orders.get_mut(&id).expect("queued order");
         let anchor = formation::anchor(&self.map, self.map_border, order.destination, radius);
         let ranks = formation::ranks(
             &self.map,
@@ -202,7 +202,7 @@ impl Game {
                 continue;
             };
             // swept orders cannot leave posts behind, but don't rely on it
-            let Some(order) = self.orders.get(&post.order) else {
+            let Some(order) = self.navigation.orders.get(&post.order) else {
                 continue;
             };
             if !formation::is_valid_slot(
@@ -224,7 +224,7 @@ impl Game {
     /// Lets units of one formation trade posts where that shortens the way,
     /// such as when one already standing is in front of one trying to get past
     pub(super) fn resort_posts(&mut self) {
-        let orders = &self.orders;
+        let orders = &self.navigation.orders;
         let mut groups: BTreeMap<OrderId, Vec<(hecs::Entity, SimVec2, SimScalar, Post)>> =
             BTreeMap::new();
         for (unit, pos, col, tasks) in self
@@ -319,10 +319,10 @@ impl Game {
 
     pub fn team_units(&mut self, team: hecs::Entity) -> Vec<hecs::Entity> {
         self.entities
-            .query_mut::<(hecs::Entity, &TeamMember)>()
+            .query_mut::<(hecs::Entity, &super::Unit, &TeamMember)>()
             .into_iter()
-            .filter(|(_, member)| member.0 == team)
-            .map(|(unit, _)| unit)
+            .filter(|(_, _, member)| member.0 == team)
+            .map(|(unit, _, _)| unit)
             .collect()
     }
 
@@ -334,10 +334,10 @@ impl Game {
         reach: SimScalar,
     ) -> Option<hecs::Entity> {
         self.entities
-            .query_mut::<(hecs::Entity, &Position, &Collider, &TeamMember)>()
+            .query_mut::<(hecs::Entity, &super::Unit, &Position, &Collider, &TeamMember)>()
             .into_iter()
             .filter(|(.., member)| member.0 == team)
-            .map(|(unit, pos, col, _)| {
+            .map(|(unit, _, pos, col, _)| {
                 (
                     unit,
                     pos.0.distance_squared(position),
@@ -354,9 +354,9 @@ impl Game {
         let (min, max) = (a.min(b), a.max(b));
 
         self.entities
-            .query_mut::<(hecs::Entity, &Position, &TeamMember)>()
+            .query_mut::<(hecs::Entity, &super::Unit, &Position, &TeamMember)>()
             .into_iter()
-            .filter(|(_, pos, member)| {
+            .filter(|(_, _, pos, member)| {
                 member.0 == team
                     && pos.0.x >= min.x
                     && pos.0.y >= min.y
@@ -378,16 +378,16 @@ impl Game {
             active.extend(tasks.queue.front().copied());
         }
 
-        self.orders.retain(|id, _| used.contains(id));
-        self.flows.retain(|id, _| used.contains(id));
-        self.pending.retain(|id| used.contains(id));
+        self.navigation.orders.retain(|id, _| used.contains(id));
+        self.navigation.flows.retain(|id, _| used.contains(id));
+        self.navigation.pending.retain(|id| used.contains(id));
 
         active.into_iter().collect()
     }
 
     /// Moves units on to newly built fields, and to their next task once they arrive
     pub(super) fn advance_tasks(&mut self) {
-        let (flows, orders, map) = (&self.flows, &self.orders, &self.map);
+        let (flows, orders, map) = (&self.navigation.flows, &self.navigation.orders, &self.map);
 
         for (pos, tasks) in self.entities.query_mut::<(&Position, &mut Tasks)>() {
             let Some(&current) = tasks.queue.front() else {

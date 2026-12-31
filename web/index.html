@@ -368,6 +368,7 @@
       button.disabled = team >= 0 && snapshot.active?.[team] === false;
     }
     // forget units that have died
+    // Entity IDs are decimal strings, preserving the full 64-bit generation and index.
     const alive = new Set(snapshot.units.map(unit => unit[0]));
     for (const id of selected) if (!alive.has(id)) selected.delete(id);
     const aliveBuildings = new Set(snapshot.buildings.filter(b => b[0] === activeTeam).map(b => b[4]));

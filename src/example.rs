@@ -268,7 +268,7 @@ mod tests {
             assert_eq!(a.game.resources(team), 0);
             assert!(!a.game.is_active(team));
         }
-        assert!(a.game.buildings().iter().all(|b| a.teams[..2].contains(&b.team)));
+        assert!(a.game.buildings().all(|b| a.teams[..2].contains(&b.team)));
     }
 
     #[test]

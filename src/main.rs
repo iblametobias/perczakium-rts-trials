@@ -115,14 +115,6 @@ async fn main() {
     let mut attack_mode = false;
     let mut debug = false;
 
-    let unit_count = scene
-        .game
-        .entities
-        .query_mut::<&perczakium_rts_trials::game::Unit>()
-        .into_iter()
-        .len();
-    eprintln!("Unit count: {}", unit_count);
-
     loop {
         display_size = macroquad::miniquad::window::screen_size().into();
 
@@ -133,12 +125,7 @@ async fn main() {
         if input::is_quit_requested() || (input::is_key_pressed(input::KeyCode::Escape) && !cancel) {
             let perf = update_manager.take_profiler().get_stats();
 
-            eprintln!(
-                "|Benchmark|{unit_count}|{:.2?}|{:.2?}|{:.2?}|",
-                perf.avg, perf.med, perf.p99
-            );
             eprintln!("update\n{}\n", perf);
-
             eprintln!("Economic flows: {:?}", scene.game.economic_flow_stats());
             for (name, p) in scene.game.take_profilers().into_iter() {
                 eprintln!("{name}\n{}\n", p.get_stats());

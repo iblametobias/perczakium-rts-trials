@@ -1,7 +1,8 @@
 //! Finite deposits, deterministic worker jobs and construction.
 use std::hash::{Hash, Hasher};
 use crate::{map::TILE_SIZE, s, sim_math::*};
-use super::{Building, BuildingId, BuildingKind, Game, Position, TeamMember, Weapons, Tasks, economy_flow::EconomicFlowKey};
+use super::{Building, BuildingKind, Construction, Footprint, Game, Position, Resources, TeamMember, Weapons, Tasks, building::BuildingSite, economy_flow::EconomicFlowKey};
+use hecs::Entity;
 
 pub const LOAD: u32 = 20;
 pub(super) const WORK_RANGE: SimScalar = s!(9);
@@ -11,7 +12,7 @@ const EXTRACT_TICKS: u32 = 40;
 pub struct ResourceDeposit { pub position: SimVec2, pub remaining: u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Job { Idle, Mine(usize), Deliver(BuildingId), Build(BuildingId) }
+enum Job { Idle, Mine(usize), Deliver(Entity), Build(Entity) }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Worker { pub cargo: u32, job: Job, timer: u32, manual: bool }
@@ -26,7 +27,7 @@ impl Worker {
 }
 
 impl Game {
-    pub fn deposits(&self) -> &[ResourceDeposit] { &self.deposits }
+    pub fn deposits(&self) -> &[ResourceDeposit] { &self.economy_state.deposits }
 
     pub fn spawn_worker(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
         let id = self.spawn_unit(pos, team);
@@ -49,7 +50,7 @@ impl Game {
                 let Some(i) = self.map.tiles.tile_to_index(tile) else { continue };
                 let p = self.map.tiles.tile_to_position(tile) + SimVec2::splat(TILE_SIZE / s!(2));
                 if reachable[i] && self.map.collide(p, s!(3)) == p {
-                    self.deposits.push(ResourceDeposit { position: p, remaining: 400 + ((h >> 16) % 5) as u32 * 100 });
+                    self.economy_state.deposits.push(ResourceDeposit { position: p, remaining: 400 + ((h >> 16) % 5) as u32 * 100 });
                 }
             }
         }
@@ -58,7 +59,7 @@ impl Game {
             for offset in [SimVec2::from_ints(0, -88), SimVec2::from_ints(0, 88)] {
                 let p = spawn + offset;
                 if self.map.tiles.position_to_index(p).is_some_and(|i| reachable[i]) && self.map.collide(p, s!(3)) == p {
-                    self.deposits.push(ResourceDeposit { position: p, remaining: 600 });
+                    self.economy_state.deposits.push(ResourceDeposit { position: p, remaining: 600 });
                 }
             }
         }
@@ -68,15 +69,17 @@ impl Game {
     /// selected units (including workers given ordinary moves) keep normal orders.
     pub(super) fn assign_worker_command(&mut self, units: &[hecs::Entity], point: SimVec2) -> Vec<hecs::Entity> {
         let mut ordinary = Vec::new();
+        // One immutable geometry snapshot for this command, not one per worker.
+        let mut sites = None;
         for &id in units {
             if !self.entities.satisfies::<&Worker>(id) { ordinary.push(id); continue; }
             let Ok(team) = self.entities.get::<&TeamMember>(id).map(|t| t.0) else { continue; };
-            let job = self.buildings.iter().find(|b| b.team == team && b.construction != 0 && point == point.clamp(b.min,b.max()))
-                .map(|b| Job::Build(b.id)).or_else(|| self.deposits.iter().enumerate()
+            let job = sites.get_or_insert_with(|| self.building_sites()).iter().find(|b| b.team == team && b.construction != 0 && point == point.clamp(b.min,b.max()))
+                .map(|b| Job::Build(b.id)).or_else(|| self.economy_state.deposits.iter().enumerate()
                     .find(|(_,d)| d.remaining != 0 && d.position.distance_squared(point) <= s!(100)).map(|(i,_)| Job::Mine(i)));
             let assigned = if let Some(job) = job
                 && let Ok(mut w) = self.entities.get::<&mut Worker>(id)
-                && !self.eliminated.contains(&team)
+                && !self.is_eliminated(team)
             {
                 w.job = job; w.timer = 0; w.manual = false;
                 true
@@ -89,9 +92,9 @@ impl Game {
     fn job_valid(&self, job: Job) -> bool {
         match job {
             Job::Idle => false,
-            Job::Mine(i) => self.deposits.get(i).is_some_and(|d| d.remaining != 0),
-            Job::Build(id) | Job::Deliver(id) => self.building(id)
-                .is_some_and(|b| (b.construction != 0) == matches!(job, Job::Build(_))),
+            Job::Mine(i) => self.economy_state.deposits.get(i).is_some_and(|d| d.remaining != 0),
+            Job::Build(id) | Job::Deliver(id) => self.entities.get::<&Construction>(id)
+                .is_ok_and(|c| (c.0 != 0) == matches!(job, Job::Build(_))),
         }
     }
 
@@ -103,8 +106,11 @@ impl Game {
         }.filter(|_| self.job_valid(job))
     }
 
-    fn closest_building(&self, team: hecs::Entity, pos: SimVec2, pred: impl Fn(&Building) -> bool) -> Option<BuildingId> {
-        self.buildings.iter().filter(|b| b.team == team && pred(b))
+    fn closest_building(&self, team: hecs::Entity, pos: SimVec2, pred: impl Fn(&BuildingSite) -> bool) -> Option<Entity> {
+        self.entities.query::<(Entity, &Building, &TeamMember, &Footprint, &Construction)>().iter()
+            .filter(|(_, _, t, _, _)| t.0 == team)
+            .map(|(id, b, t, f, c)| BuildingSite { id, kind: b.kind, team: t.0, min: f.min, size: f.size, construction: c.0 })
+            .filter(|b| pred(b))
             .min_by_key(|b| (pos.distance_squared(pos.clamp(b.min,b.max())), b.id)).map(|b| b.id)
     }
 
@@ -113,7 +119,7 @@ impl Game {
             .iter().map(|(id,w,p,t)| (id,*w,p.0,t.0)).collect();
         workers.sort_unstable_by_key(|w| w.0);
         for (id, mut w, pos, team) in workers {
-            if self.eliminated.contains(&team) { continue; }
+            if self.is_eliminated(team) { continue; }
             if w.manual {
                 let tasks = self.entities.get::<&super::Tasks>(id).unwrap();
                 if !tasks.queue.is_empty() && !tasks.active_post().is_some_and(|p| p.phase == super::units::PostPhase::Hold) { continue; }
@@ -127,7 +133,7 @@ impl Game {
                 } else if let Some(b) = self.closest_building(team,pos,|b| b.construction != 0) {
                     Job::Build(b)
                 } else {
-                    self.deposits.iter().enumerate().filter(|(_,d)| d.remaining != 0)
+                    self.economy_state.deposits.iter().enumerate().filter(|(_,d)| d.remaining != 0)
                         .min_by_key(|(i,d)| (pos.distance_squared(d.position), *i)).map_or(Job::Idle, |(i,_)| Job::Mine(i))
                 };
                 w.timer = 0;
@@ -138,9 +144,9 @@ impl Game {
                 continue;
             };
             let close = match w.job {
-                Job::Build(b) | Job::Deliver(b) => self.building(b).is_some_and(|b| pos.distance_squared(pos.clamp(b.min,b.max())) <= WORK_RANGE * WORK_RANGE),
+                Job::Build(b) | Job::Deliver(b) => self.entities.get::<&Footprint>(b).is_ok_and(|f| pos.distance_squared(pos.clamp(f.min,f.max())) <= WORK_RANGE * WORK_RANGE),
                 Job::Mine(i) => {
-                    let point = self.deposits[i].position;
+                    let point = self.economy_state.deposits[i].position;
                     pos.distance_squared(point) <= WORK_RANGE * WORK_RANGE && self.map.can_see(pos, point)
                 }
                 Job::Idle => false,
@@ -151,19 +157,20 @@ impl Game {
                     Job::Mine(i) => {
                         w.timer += 1;
                         if w.timer >= EXTRACT_TICKS {
-                            let d = &mut self.deposits[i];
+                            let d = &mut self.economy_state.deposits[i];
                             let amount = (LOAD - w.cargo).min(d.remaining);
                             d.remaining -= amount; w.cargo += amount; w.job = Job::Idle; w.timer = 0;
                         }
                     }
                     Job::Deliver(_) => {
-                        let amount = self.resources.entry(team).or_default();
-                        *amount = amount.saturating_add(w.cargo);
+                        if let Ok(mut amount) = self.entities.get::<&mut Resources>(team) {
+                            amount.0 = amount.0.saturating_add(w.cargo);
+                        }
                         w.cargo = 0; w.job = Job::Idle;
                     }
                     Job::Build(b) => {
-                        if let Ok(i) = self.buildings.binary_search_by_key(&b, |b| b.id) {
-                            self.buildings[i].construction = self.buildings[i].construction.saturating_sub(1);
+                        if let Ok(construction) = self.entities.query_one_mut::<&mut Construction>(b) {
+                            construction.0 = construction.0.saturating_sub(1);
                         }
                     }
                     Job::Idle => {}
@@ -189,12 +196,12 @@ mod tests {
     fn workers_share_a_destination_without_military_orders() {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
-        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(260, 160), remaining: 10000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(260, 160), remaining: 10000 });
         let workers: Vec<_> = (0..32).map(|i| game.spawn_worker(
             SimVec2::from_ints(40 + i % 8 * 5, 120 + i / 8 * 5), TeamMember(team))).collect();
         game.update();
         assert_eq!(game.economic_flow_stats().built, 1);
-        assert!(game.orders.is_empty() && game.flows.is_empty());
+        assert!(game.navigation.orders.is_empty() && game.navigation.flows.is_empty());
         for id in workers {
             assert_eq!(game.entities.get::<&Tasks>(id).unwrap().economy, Some(EconomicFlowKey::Deposit(0)));
         }
@@ -208,7 +215,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         assert!(game.place_building(team, SimVec2::from_ints(64, 64), BuildingKind::Warehouse));
-        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(125, 64), remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(125, 64), remaining: 1000 });
         game.spawn_worker(SimVec2::from_ints(95, 64), TeamMember(team));
         for _ in 0..480 { game.update(); }
         let stats = game.economic_flow_stats();
@@ -216,7 +223,7 @@ mod tests {
         assert_eq!(stats.built, 2, "{stats:?}");
         assert_eq!(stats.cached, 2);
         assert!(stats.cache_hits > 0);
-        assert!(game.orders.is_empty());
+        assert!(game.navigation.orders.is_empty());
         assert_eq!(game.flow_batch_stats(), (0, 0));
     }
 
@@ -232,7 +239,7 @@ mod tests {
         for _ in 0..120 { game.update(); }
         assert_eq!(game.resources(team), 4 * LOAD);
         assert_eq!(game.economic_flow_stats().built, 1);
-        assert!(game.orders.is_empty());
+        assert!(game.navigation.orders.is_empty());
     }
 
     #[test]
@@ -241,7 +248,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(256, 256));
         let team = game.spawn_team();
         game.map.fill_rect(SimVec2::from_ints(96, 0), SimVec2::from_ints(112, 128), Tile::Wall);
-        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(152, 64), remaining: 100 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(152, 64), remaining: 100 });
         let worker = game.spawn_worker(SimVec2::from_ints(64, 64), TeamMember(team));
         for _ in 0..350 {
             game.update();
@@ -258,7 +265,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         let ore = SimVec2::from_ints(260, 160);
-        game.deposits.push(ResourceDeposit { position: ore, remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: ore, remaining: 1000 });
         let worker = game.spawn_worker(SimVec2::from_ints(40, 100), TeamMember(team));
         let soldier = game.spawn_unit(SimVec2::from_ints(40, 120), TeamMember(team));
         game.queue_next_command(Command::Order { units: vec![worker, soldier], destination: ore, append: false }).unwrap();
@@ -278,7 +285,7 @@ mod tests {
         let setup = || {
             let mut game = Game::new(SimVec2::from_ints(1024, 1024));
             let team = game.spawn_team();
-            game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(800, 700), remaining: 10000 });
+            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(800, 700), remaining: 10000 });
             for y in 0..8 { game.spawn_worker(SimVec2::from_ints(100, 100 + y * 5), TeamMember(team)); }
             game
         };
@@ -309,7 +316,7 @@ mod tests {
         let team = game.spawn_team();
         for (x, y) in [(300, 240), (900, 240), (300, 720), (900, 720)] {
             assert!(game.place_building(team, SimVec2::from_ints(x - 80, y), BuildingKind::Warehouse));
-            game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(x, y), remaining: 10000 });
+            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(x, y), remaining: 10000 });
             for i in 0..16 { game.spawn_worker(SimVec2::from_ints(x - 50 + (i % 4) * 5, y - 10 + (i / 4) * 5), TeamMember(team)); }
         }
         let mut p = Profiler::new();
@@ -325,7 +332,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320,320));
         let team = game.spawn_team();
         game.place_building(team, SimVec2::from_ints(64,64), BuildingKind::Warehouse);
-        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(90,64), remaining: 13 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(90,64), remaining: 13 });
         game.spawn_worker(SimVec2::from_ints(90,64), TeamMember(team));
         for _ in 0..100 { game.update(); }
         assert_eq!(game.deposits()[0].remaining, 0);
@@ -337,7 +344,7 @@ mod tests {
         let t = g.spawn_team();
         g.set_starting_resources(t, 1000);
         assert!(g.buy_building(t,SimVec2::from_ints(64,64),super::super::BuildingType::Producer));
-        let id = g.buildings()[0].id;
+        let id = g.buildings().next().unwrap().id;
         assert!(!g.queue_building_task(t,id,super::super::BuildingTask::MakeUnit));
         g.spawn_worker(SimVec2::from_ints(85,64),TeamMember(t));
         for _ in 0..180 { g.update(); }

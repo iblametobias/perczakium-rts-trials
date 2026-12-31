@@ -5,11 +5,11 @@ use crate::{
     map::{Map, TILE_SIZE, economic::{EconomicField, EconomicSearch, EconomyTerrain}},
     s, sim_math::*,
 };
-use super::{Building, BuildingId, Game, ResourceDeposit, Tasks, Worker, economy::WORK_RANGE};
+use super::{Footprint, Game, ResourceDeposit, Tasks, Worker, economy::WORK_RANGE};
 
 /// A building's construction and delivery jobs share the same perimeter field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum EconomicFlowKey { Deposit(usize), Building(BuildingId) }
+pub(super) enum EconomicFlowKey { Deposit(usize), Building(hecs::Entity) }
 
 /// Maximum aggregate economic Dijkstra queue pops each tick, including stale
 /// entries. Military batches retain their existing deterministic apply delay.
@@ -22,14 +22,14 @@ const DIRECT_RANGE: SimScalar = s!(96);
 struct Goal { min: SimVec2, max: SimVec2, building: bool }
 
 impl EconomicFlowKey {
-    fn goal(self, deposits: &[ResourceDeposit], buildings: &[Building]) -> Option<Goal> {
+    fn goal(self, deposits: &[ResourceDeposit], world: &hecs::World) -> Option<Goal> {
         match self {
             Self::Deposit(i) => {
                 let d = deposits.get(i).filter(|d| d.remaining != 0)?;
                 Some(Goal { min: d.position, max: d.position, building: false })
             }
             Self::Building(id) => {
-                let b = &buildings[buildings.binary_search_by_key(&id, |b| b.id).ok()?];
+                let b = world.get::<&Footprint>(id).ok()?;
                 Some(Goal { min: b.min, max: b.max(), building: true })
             }
         }
@@ -104,12 +104,12 @@ impl EconomicNavigation {
     }
 
     pub(super) fn steer(&self, key: EconomicFlowKey, map: &Map, pos: SimVec2, radius: SimScalar,
-        deposits: &[ResourceDeposit], buildings: &[Building]) -> SimVec2
+        deposits: &[ResourceDeposit], world: &hecs::World) -> SimVec2
     {
         let field = self.cache.get(&key).map(|c| &c.field)
             .or_else(|| self.search.as_ref().filter(|(k, _)| *k == key).map(|(_, s)| &s.field));
         field.and_then(|f| f.steer(map, pos, radius)).unwrap_or_else(|| {
-            key.goal(deposits, buildings).map_or(SimVec2::ZERO, |g| g.direct(map, pos, radius))
+            key.goal(deposits, world).map_or(SimVec2::ZERO, |g| g.direct(map, pos, radius))
         })
     }
 
@@ -149,7 +149,7 @@ impl EconomicNavigation {
 
 impl Game {
     pub fn economic_flow_stats(&self) -> EconomicFlowStats {
-        let nav = &self.economic;
+        let nav = &self.navigation.economic;
         EconomicFlowStats {
             cached: nav.cache.len(), pending: nav.pending.len() + usize::from(nav.search.is_some()),
             built: nav.built, cache_hits: nav.cache_hits, last_pops: nav.last_pops,
@@ -158,16 +158,16 @@ impl Game {
 
     pub(super) fn update_economic_fields(&mut self) {
         let map = &self.map;
-        let deposits = &self.deposits;
-        let buildings = &self.buildings;
-        let active: BTreeSet<_> = self.entities.query_mut::<(&Worker, &Tasks)>().into_iter()
-            .filter_map(|(_, tasks)| tasks.economy)
-            .filter(|key| key.goal(deposits, buildings).is_some()).collect();
-        let nav = &mut self.economic;
+        let deposits = &self.economy_state.deposits;
+        let world = &self.entities;
+        let mut active: BTreeSet<_> = self.entities.query::<(&Worker, &Tasks)>().iter()
+            .filter_map(|(_, tasks)| tasks.economy).collect();
+        active.retain(|key| key.goal(deposits, world).is_some());
+        let nav = &mut self.navigation.economic;
         nav.last_pops = 0;
-        nav.cache.retain(|key, _| key.goal(deposits, buildings).is_some());
+        nav.cache.retain(|key, _| key.goal(deposits, world).is_some());
         nav.pending.retain(|key| active.contains(key));
-        if nav.search.as_ref().is_some_and(|(key, _)| key.goal(deposits, buildings).is_none()) {
+        if nav.search.as_ref().is_some_and(|(key, _)| key.goal(deposits, world).is_none()) {
             nav.search = None;
         }
         let building = nav.search.as_ref().map(|(key, _)| *key);
@@ -184,7 +184,7 @@ impl Game {
         // Start at most one map-sized search per tick. Keep its frontier even
         // if workers stop briefly to extract or unload, so round trips reuse it.
         if nav.search.is_none() && let Some(key) = nav.pending.pop_front() {
-            let seeds = key.goal(deposits, buildings).unwrap().seeds(map, self.map_border);
+            let seeds = key.goal(deposits, world).unwrap().seeds(map, self.map_border);
             nav.search = Some((key, EconomicSearch::new(map, &seeds)));
             nav.terrain.get_or_insert_with(|| EconomyTerrain::new(map));
         }
@@ -205,7 +205,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{game::BuildingKind, map::Tile};
+    use crate::{game::{BuildingInfo, BuildingKind}, map::Tile};
 
     #[test]
     fn lru_evicts_inactive_fields_without_thrashing_active_routes() {
@@ -230,20 +230,20 @@ mod tests {
     fn terrain_edits_discard_completed_and_partial_economic_routes() {
         let mut game = Game::new(SimVec2::from_ints(1024, 1024));
         let team = game.spawn_team();
-        game.deposits.push(ResourceDeposit { position: SimVec2::from_ints(860, 860), remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(860, 860), remaining: 1000 });
         game.spawn_worker(SimVec2::from_ints(100, 100), super::super::TeamMember(team));
         game.update();
-        assert_eq!(game.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
+        assert_eq!(game.navigation.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
         game.set_tile(SimVec2::from_ints(400, 400), Tile::Wall);
         game.update();
-        assert_eq!(game.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
+        assert_eq!(game.navigation.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
         for _ in 0..10 { game.update(); }
         assert_eq!(game.economic_flow_stats().built, 1);
         assert_eq!(game.economic_flow_stats().cached, 1);
         game.set_tile(SimVec2::from_ints(400, 400), Tile::Open);
         game.update();
         assert_eq!(game.economic_flow_stats().cached, 0);
-        assert_eq!(game.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
+        assert_eq!(game.navigation.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);
         for _ in 0..10 { game.update(); }
         assert_eq!(game.economic_flow_stats().built, 2);
     }
@@ -253,18 +253,18 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         assert!(game.place_building(team, SimVec2::from_ints(160, 160), BuildingKind::Warehouse));
-        let b = &game.buildings()[0];
-        let goal = EconomicFlowKey::Building(b.id).goal(&[], game.buildings()).unwrap();
+        let b = game.buildings().next().unwrap();
+        let goal = EconomicFlowKey::Building(b.id).goal(&[], &game.entities).unwrap();
         let seeds = goal.seeds(&game.map, game.map_border);
         let center = |i| game.map.tiles.index_to_position(i) + SimVec2::splat(TILE_SIZE / s!(2));
-        let predicates: [fn(SimVec2, &Building) -> bool; 4] = [
-            |p: SimVec2, b: &Building| p.x < b.min.x,
-            |p: SimVec2, b: &Building| p.x > b.max().x,
-            |p: SimVec2, b: &Building| p.y < b.min.y,
-            |p: SimVec2, b: &Building| p.y > b.max().y,
+        let predicates: [fn(SimVec2, &BuildingInfo) -> bool; 4] = [
+            |p: SimVec2, b: &BuildingInfo| p.x < b.min.x,
+            |p: SimVec2, b: &BuildingInfo| p.x > b.max().x,
+            |p: SimVec2, b: &BuildingInfo| p.y < b.min.y,
+            |p: SimVec2, b: &BuildingInfo| p.y > b.max().y,
         ];
         for predicate in predicates {
-            assert!(seeds.iter().any(|&i| predicate(center(i), b)));
+            assert!(seeds.iter().any(|&i| predicate(center(i), &b)));
         }
         assert!(seeds.iter().all(|&i| game.map.tiles[i] == Tile::Open));
     }

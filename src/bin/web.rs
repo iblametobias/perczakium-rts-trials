@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex},
@@ -64,9 +63,6 @@ impl SimulationMetrics {
 
 struct ServerState {
     world: TestWorld,
-    unit_entities: Vec<hecs::Entity>,
-    unit_teams: Vec<usize>,
-    unit_ids: HashMap<hecs::Entity, u32>,
     world_width: i32,
     world_height: i32,
     metrics: SimulationMetrics,
@@ -91,51 +87,15 @@ fn create_state(total_units: usize, map_preset: usize, portrait: bool, players: 
         height: world_height,
         units_per_team: i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32"),
     }, players, perczakium_rts_trials::example::fresh_seed());
-    let mut unit_entities = Vec::with_capacity(total_units);
-    let mut unit_teams = Vec::with_capacity(total_units);
-    let mut unit_ids = HashMap::with_capacity(total_units);
-    for (team, units) in world.units.iter().enumerate() {
-        for &entity in units {
-            unit_ids.insert(entity, unit_entities.len() as u32);
-            unit_entities.push(entity);
-            unit_teams.push(team);
-        }
-    }
-
     eprintln!(
         "Web server simulation: {} units on a {}x{} map",
-        unit_entities.len(), world_width, world_height
+        world.game.entities.query::<&Unit>().iter().count(), world_width, world_height
     );
     ServerState {
         world,
-        unit_entities,
-        unit_teams,
-        unit_ids,
         world_width,
         world_height,
         metrics: SimulationMetrics::new(),
-    }
-}
-
-/// Gives ids to units built since the last call
-fn register_new_units(state: &mut ServerState) {
-    let mut new: Vec<_> = state
-        .world
-        .game
-        .entities
-        .query_mut::<(hecs::Entity, &Unit, &TeamMember)>()
-        .into_iter()
-        .filter(|(entity, ..)| !state.unit_ids.contains_key(entity))
-        .map(|(entity, _, member)| (entity, member.0))
-        .collect();
-    new.sort_unstable();
-    for (entity, team) in new {
-        let Some(team) = state.world.teams.iter().position(|&t| t == team) else {
-            continue;
-        };
-        state.unit_ids.insert(entity, state.unit_entities.len() as u32);
-        state.unit_entities.push(entity);
-        state.unit_teams.push(team);
     }
 }
 
@@ -147,17 +107,15 @@ fn snapshot_json(state: &mut ServerState) -> String {
         walls.push(if *tile == Tile::Wall { '1' } else { '0' });
     }
 
-    let mut units = Vec::with_capacity(state.unit_entities.len());
-    for (entity, position, health, weapons, rotation, worker) in state
+    let mut units = Vec::new();
+    for (entity, _, member, position, health, weapons, rotation, worker) in state
         .world
         .game
         .entities
-        .query::<(hecs::Entity, &Position, Option<&Health>, Option<&Weapons>, &perczakium_rts_trials::game::Rotation, Option<&perczakium_rts_trials::game::Worker>)>().iter()
+        .query::<(hecs::Entity, &Unit, &TeamMember, &Position, Option<&Health>, Option<&Weapons>, &perczakium_rts_trials::game::Rotation, Option<&perczakium_rts_trials::game::Worker>)>().iter()
     {
-        let Some(&id) = state.unit_ids.get(&entity) else {
-            continue;
-        };
-        let team = state.unit_teams[id as usize];
+        let Some(team) = state.world.teams.iter().position(|&t| t == member.0) else { continue };
+        let id = entity.to_bits().get();
         units.push((
             id,
             team,
@@ -190,7 +148,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[{id},{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo}]");
+        let _ = write!(json, "[\"{id}\",{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo}]");
     }
     json.push_str("],\"shots\":[");
     for (index, shot) in state.world.game.projectiles().iter().enumerate() {
@@ -202,7 +160,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let _ = write!(json, "[{x:.3},{y:.3}]");
     }
     json.push_str("],\"buildings\":[");
-    for (index, b) in state.world.game.buildings().iter().enumerate() {
+    for (index, b) in state.world.game.buildings().enumerate() {
         if index != 0 {
             json.push(',');
         }
@@ -214,7 +172,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
         let queue = b.tasks.iter().map(|task| (*task as u8).to_string()).collect::<Vec<_>>().join(",");
-        let _ = write!(json, "[{team},{x},{y},{kind},{},{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}]]", b.id, b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
+        let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}]]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
     }
     json.push_str("],\"deposits\":[");
     for (i,d) in state.world.game.deposits().iter().enumerate() {
@@ -284,7 +242,7 @@ fn bool_field(body: &str, key: &str) -> Result<bool, String> {
     }
 }
 
-fn ids_field(body: &str, key: &str) -> Result<Vec<usize>, String> {
+fn ids_field(body: &str, key: &str) -> Result<Vec<hecs::Entity>, String> {
     let value = field_value(body, key).ok_or_else(|| format!("missing field '{key}'"))?;
     let array = value
         .strip_prefix('[')
@@ -299,10 +257,9 @@ fn ids_field(body: &str, key: &str) -> Result<Vec<usize>, String> {
     values
         .split(',')
         .map(|value| {
-            value
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| format!("invalid id in '{key}'"))
+            let bits = value.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+                .and_then(|v| v.parse::<u64>().ok());
+            bits.and_then(hecs::Entity::from_bits).ok_or_else(|| format!("invalid entity id in '{key}'"))
         })
         .collect()
 }
@@ -321,14 +278,11 @@ fn world_position(body: &str, world_width: i32, world_height: i32) -> Result<Sim
     ))
 }
 
-fn selected_entities(state: &ServerState, team: usize, ids: &[usize]) -> Vec<hecs::Entity> {
-    ids.iter()
-        .filter_map(|&id| {
-            (state.unit_teams.get(id) == Some(&team))
-                .then(|| state.unit_entities.get(id).copied())
-                .flatten()
-        })
-        .collect()
+fn selected_entities(state: &ServerState, team: usize, ids: &[hecs::Entity]) -> Vec<hecs::Entity> {
+    let owner = state.world.teams[team];
+    let world = &state.world.game.entities;
+    ids.iter().copied().filter(|&id| world.satisfies::<&Unit>(id)
+        && world.get::<&TeamMember>(id).is_ok_and(|t| t.0 == owner)).collect()
 }
 
 fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
@@ -407,8 +361,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             if team >= TEAM_COUNT { return Err("select a team first".into()); }
             let team = state.world.teams[team];
             if !state.world.game.is_active(team) { return Err("team is not active".into()); }
-            let buildings = ids_field(body, "buildings")?.into_iter()
-                .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned())).collect::<Result<Vec<_>, _>>()?;
+            let buildings = ids_field(body, "buildings")?;
             let command = if path == "/api/rally" {
                 Command::Rally { team, buildings, destination: world_position(body, state.world_width, state.world_height)? }
             } else { Command::DeleteBuildings { team, buildings } };
@@ -419,9 +372,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let team = integer_field(body, "team")?;
             if team >= TEAM_COUNT { return Err("select a team first".to_owned()); }
             let team = state.world.teams[team];
-            let buildings = ids_field(body, "buildings")?.into_iter()
-                .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned()))
-                .collect::<Result<Vec<_>, _>>()?;
+            let buildings = ids_field(body, "buildings")?;
             let task = match integer_field(body, "task").unwrap_or(0) { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, 2 => BuildingTask::MakeWorker, 3 => BuildingTask::UpgradeSpeed, 4 => BuildingTask::UnlockCannon, _ => return Err("unknown task".into()) };
             let count = integer_field(body, "count")?;
             if !(1..=10).contains(&count) { return Err("count must be 1 through 10".to_owned()); }
@@ -576,7 +527,6 @@ fn main() -> std::io::Result<()> {
                     let tick_started = Instant::now();
                     state.world.game.update();
                     state.metrics.record_tick(tick_started.elapsed());
-                    register_new_units(&mut state);
                 }
                 Err(_) => return,
             }
@@ -612,4 +562,16 @@ fn main() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn browser_ids_keep_full_entity_generation() {
+        let id = hecs::Entity::from_bits((1u64 << 60) | 42).unwrap();
+        let body = format!("{{\"units\":[\"{}\"]}}", id.to_bits().get());
+        assert_eq!(ids_field(&body, "units").unwrap(), vec![id]);
+        assert!(ids_field(r#"{"units":[42]}"#, "units").is_err());
+    }
 }
