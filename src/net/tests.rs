@@ -56,7 +56,7 @@ fn two_peers_stay_identical() {
                         client.send_command(&Command::PlaceBuilding {
                             team: world.teams[player],
                             center: SimVec2::from_ints(80 + 80 * player as i32, 80),
-                            kind: BuildingType::Gatherer,
+                            kind: BuildingType::Warehouse,
                         });
                         client.send_command(&Command::PlaceBuilding {
                             team: world.teams[(player + 1) % world.teams.len()],

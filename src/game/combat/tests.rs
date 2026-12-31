@@ -226,7 +226,7 @@ fn melee_and_ranged_damage_buildings_and_release_their_tiles() {
         let (mut game, a, b) = game();
         // min x=96, min y=88; the attacker is outside the footprint.
         let center = SimVec2::from_ints(112, 104);
-        assert!(game.place_building(b, center, BuildingType::Gatherer.kind(20)));
+        assert!(game.place_building(b, center, BuildingType::Warehouse.kind(20)));
         let id = game.buildings()[0].id;
         unit(&mut game, a, x, weapons);
         run(&mut game, 12);
@@ -242,10 +242,10 @@ fn wall_shields_buildings_and_friendly_buildings_are_not_targeted() {
     use crate::game::BuildingType;
     let (mut game, a, b) = game();
     let center = SimVec2::from_ints(136, 104);
-    assert!(game.place_building(b, center, BuildingType::Gatherer.kind(20)));
+    assert!(game.place_building(b, center, BuildingType::Warehouse.kind(20)));
     let id = game.buildings()[0].id;
     let friendly_center = SimVec2::from_ints(64, 104);
-    assert!(game.place_building(a, friendly_center, BuildingType::Gatherer.kind(20)));
+    assert!(game.place_building(a, friendly_center, BuildingType::Warehouse.kind(20)));
     let friendly = game.buildings()[1].id;
     unit(&mut game, a, 88, SHOOTER);
     game.set_tile(SimVec2::from_ints(104, 100), crate::map::Tile::Wall);
@@ -283,22 +283,22 @@ fn explicit_target_ignores_closer_enemy_and_finishes_on_death() {
 }
 
 #[test]
-fn cannon_two_hits_and_inverse_square_damage() {
-    assert_eq!(splash_damage(s!(50), s!(0)), s!(50));
-    assert_eq!(splash_damage(s!(50), s!(64)), s!(50));
-    assert_eq!(splash_damage(s!(50), s!(256)), s!(12.5));
-    assert_eq!(splash_damage(s!(50), s!(1024)), s!(3.125));
-    let (mut game, a, b) = game();
-    let cannon = game.spawn_cannon(SimVec2::from_ints(40,100), TeamMember(a));
-    let enemy = unit(&mut game, b, 120, NONE);
-    let nearby = game.spawn_unit(SimVec2::from_ints(120,116), TeamMember(b));
-    game.entities.insert_one(nearby, NONE).unwrap();
-    let friend = unit(&mut game, a, 140, NONE);
-    game.attack_target(vec![cannon], AttackTarget::Unit(enemy), false);
-    run(&mut game, 10);
-    assert_eq!(health(&game, enemy), s!(50));
-    assert!(health(&game, nearby) < s!(100) && health(&game, nearby) > s!(50));
-    assert_eq!(health(&game, friend), s!(100));
-    run(&mut game, 60);
-    assert!(!game.entities.contains(enemy));
+fn cannon_minimum_range_forward_and_inverse_square_damage() {
+    assert_eq!(splash_damage(s!(35), s!(0)), s!(35));
+    assert_eq!(splash_damage(s!(35), s!(256)), s!(8.75));
+    let (mut game,a,b) = game();
+    let cannon = game.spawn_cannon(SimVec2::from_ints(280,100),TeamMember(a));
+    let close = unit(&mut game,b,160,NONE);
+    run(&mut game,5);
+    assert!(game.projectiles().is_empty());
+    assert_eq!(health(&game,close),s!(100));
+    game.entities.despawn(close).unwrap();
+    let far = unit(&mut game,b,40,NONE);
+    run(&mut game,1);
+    assert!(game.projectiles().is_empty()); // facing +X, target behind
+    run(&mut game,30);
+    assert_eq!(health(&game,far),s!(65));
+    assert_eq!(game.entities.get::<&super::super::Collider>(cannon).unwrap().radius,s!(1.6) * s!(2));
+    assert_eq!(game.entities.get::<&super::super::Mass>(cannon).unwrap().0,s!(4));
+    assert!((game.unit_speed(cannon).unwrap()-s!(10)).abs() < s!(0.01));
 }

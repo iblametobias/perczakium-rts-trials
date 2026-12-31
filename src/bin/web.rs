@@ -148,11 +148,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
     }
 
     let mut units = Vec::with_capacity(state.unit_entities.len());
-    for (entity, position, health, weapons) in state
+    for (entity, position, health, weapons, rotation, worker) in state
         .world
         .game
         .entities
-        .query_mut::<(hecs::Entity, &Position, Option<&Health>, Option<&Weapons>)>()
+        .query::<(hecs::Entity, &Position, Option<&Health>, Option<&Weapons>, &perczakium_rts_trials::game::Rotation, Option<&perczakium_rts_trials::game::Worker>)>().iter()
     {
         let Some(&id) = state.unit_ids.get(&entity) else {
             continue;
@@ -164,7 +164,9 @@ fn snapshot_json(state: &mut ServerState) -> String {
             position.0.x.to_num::<f32>(),
             position.0.y.to_num::<f32>(),
             health.map_or(1.0, |h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
-            u8::from(weapons.is_some_and(|w| w.splash)),
+            if worker.is_some() { 2 } else { u8::from(weapons.is_some_and(|w| w.splash)) },
+            rotation.forward.x.to_num::<f32>(), rotation.forward.y.to_num::<f32>(),
+            state.world.game.unit_speed(entity).unwrap_or_default().to_num::<f32>(), worker.map_or(0, |w| w.cargo),
         ));
     }
     units.sort_unstable_by_key(|unit| unit.0);
@@ -184,11 +186,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
         state.metrics.tick_peak_ms,
         walls
     );
-    for (index, (id, team, x, y, health, kind)) in units.into_iter().enumerate() {
+    for (index, (id, team, x, y, health, kind, dx, dy, speed, cargo)) in units.into_iter().enumerate() {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[{id},{team},{x:.3},{y:.3},{health:.4},{kind}]");
+        let _ = write!(json, "[{id},{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo}]");
     }
     json.push_str("],\"shots\":[");
     for (index, shot) in state.world.game.projectiles().iter().enumerate() {
@@ -207,11 +209,17 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let team = state.world.teams.iter().position(|&t| t == b.team).unwrap_or(0);
         let x = b.min.x.to_num::<f32>();
         let y = b.min.y.to_num::<f32>();
-        let kind = match b.building_type() { BuildingType::Gatherer => 0, BuildingType::Producer => 1, BuildingType::Headquarters => 2 };
+        let kind = match b.building_type() { BuildingType::Warehouse => 0, BuildingType::Producer => 1, BuildingType::Headquarters => 2 };
         let rally = b.rally.map_or("null".to_owned(), |p| format!("[{},{}]", p.x.to_num::<f32>(), p.y.to_num::<f32>()));
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
-        let _ = write!(json, "[{team},{x},{y},{kind},{},{hp},{max_hp},{},{},{},{rally}]", b.id, b.tasks.len(), b.timer, b.footprint().to_num::<f32>());
+        let queue = b.tasks.iter().map(|task| (*task as u8).to_string()).collect::<Vec<_>>().join(",");
+        let _ = write!(json, "[{team},{x},{y},{kind},{},{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}]]", b.id, b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
+    }
+    json.push_str("],\"deposits\":[");
+    for (i,d) in state.world.game.deposits().iter().enumerate() {
+        if i != 0 { json.push(','); }
+        let _ = write!(json,"[{},{},{}]",d.position.x.to_num::<f32>(),d.position.y.to_num::<f32>(),d.remaining);
     }
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
     let melee = TEST_UNIT_WEAPONS.melee.expect("test unit melee");
@@ -224,7 +232,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
     );
     let cannon = CANNON_WEAPONS.ranged.unwrap().attack;
     let cannon_stats = format!("{{\"maxHp\":{},\"speed\":{},\"melee\":null,\"ranged\":[{},{},{}]}}",
-        TEST_UNIT_HEALTH.max.to_num::<f32>(), TEST_UNIT_SPEED.to_num::<f32>(),
+        TEST_UNIT_HEALTH.max.to_num::<f32>(), TEST_UNIT_SPEED.to_num::<f32>() / 2.0,
         cannon.damage.to_num::<f32>(), cannon.range.to_num::<f32>(), cannon.reload as f32 / TICKS_PER_SECOND as f32);
     let winner = state.world.game.winner().and_then(|t| state.world.teams.iter().position(|&id| id == t)).map_or("null".to_owned(), |i| i.to_string());
     let active = state.world.teams.map(|t| state.world.game.is_active(t).to_string()).join(",");
@@ -371,7 +379,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("select a team first".to_owned());
             }
             let kind = match integer_field(body, "kind")? {
-                0 => BuildingType::Gatherer,
+                0 => BuildingType::Warehouse,
                 1 => BuildingType::Producer,
                 _ => return Err("unknown building type".to_owned()),
             };
@@ -414,7 +422,7 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let buildings = ids_field(body, "buildings")?.into_iter()
                 .map(|id| u32::try_from(id).map_err(|_| "invalid building id".to_owned()))
                 .collect::<Result<Vec<_>, _>>()?;
-            let task = match integer_field(body, "task").unwrap_or(0) { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, _ => return Err("unknown task".into()) };
+            let task = match integer_field(body, "task").unwrap_or(0) { 0 => BuildingTask::MakeUnit, 1 => BuildingTask::MakeCannon, 2 => BuildingTask::MakeWorker, 3 => BuildingTask::UpgradeSpeed, 4 => BuildingTask::UnlockCannon, _ => return Err("unknown task".into()) };
             let count = integer_field(body, "count")?;
             if !(1..=10).contains(&count) { return Err("count must be 1 through 10".to_owned()); }
             if !buildings.iter().any(|&id| state.world.game.can_queue_task(team, id, task)) {

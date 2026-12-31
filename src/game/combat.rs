@@ -278,7 +278,7 @@ fn choose(
         }
     }
 
-    let ranged = weapons.ranged.filter(|_| *attacking_move || weapons.ranged_cooldown == 0)?;
+    let ranged = weapons.ranged.filter(|_| weapons.splash || *attacking_move || weapons.ranged_cooldown == 0)?;
     let target = acquire(index, map, me, &ranged.attack, ranged.radius, max_radius, *target)
         .map(|t| t.position)
         .or_else(|| acquire_building(buildings, tiles, map, me, &ranged.attack, ranged.radius, *target)
@@ -378,7 +378,7 @@ pub fn splash_damage(damage: SimScalar, distance_squared: SimScalar) -> SimScala
 }
 
 fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Body>, entities: &hecs::World, buildings: &[Building], hits: &mut Vec<Hit>) {
-    let radius = TILE_SIZE * s!(6);
+    let radius = TILE_SIZE * s!(4.24264);
     let mut nearby = Vec::new();
     grid.for_each_near(impact, radius, |body| {
         let d2 = body.position.distance_squared(impact);
@@ -438,13 +438,14 @@ impl Game {
         self.target_grid.rebuild(targets);
 
         let mut attackers = Vec::new();
-        for (entity, pos, col, team, weapons, tasks) in self.entities.query_mut::<(
+        for (entity, pos, col, team, weapons, tasks, rotation) in self.entities.query_mut::<(
             hecs::Entity,
             &Position,
             &Collider,
             &TeamMember,
             &mut Weapons,
             &mut Tasks,
+            &mut super::Rotation,
         )>() {
             weapons.melee_cooldown = weapons.melee_cooldown.saturating_sub(1);
             weapons.ranged_cooldown = weapons.ranged_cooldown.saturating_sub(1);
@@ -456,6 +457,7 @@ impl Game {
             let order = tasks.queue.front().and_then(|id| self.orders.get(id));
             let attack = order.is_some_and(|o| o._attack);
             tasks.engaged = false;
+            rotation.aim = None;
             if !self.eliminated.contains(&team.0) && (idle || holding || attack) {
                 attackers.push(Attacker {
                     me: Target {
@@ -483,7 +485,7 @@ impl Game {
         for (attacker, action) in attackers.iter().zip(actions) {
             let Some(action) = action else { continue };
             let me = attacker.me;
-            let (weapons, tasks) = self.entities.query_one_mut::<(&mut Weapons, &mut Tasks)>(me.entity).expect("attacker weapons");
+            let (weapons, tasks, rotation) = self.entities.query_one_mut::<(&mut Weapons, &mut Tasks, &mut super::Rotation)>(me.entity).expect("attacker weapons");
             tasks.engaged = tasks.queue.front().and_then(|id| self.orders.get(id)).is_some_and(|o| o._attack);
             match action {
                 Action::Melee(target, attack) => {
@@ -495,6 +497,11 @@ impl Game {
                     });
                 }
                 Action::Shoot(at, ranged) => {
+                    if weapons.splash {
+                        let aim = (at - me.position).normalize_or_zero();
+                        rotation.aim = Some(aim);
+                        if rotation.forward.dot(aim) < s!(0.999) { continue; }
+                    }
                     if weapons.ranged_cooldown != 0 { continue; }
                     weapons.ranged_cooldown = ranged.attack.reload;
                     let mut direction = (at - me.position).normalize_or_zero();

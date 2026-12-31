@@ -1,5 +1,7 @@
 use crate::{s, sim_math::*};
 mod building;
+mod economy;
+pub use economy::{ResourceDeposit, Worker};
 mod combat;
 mod command;
 mod determinism;
@@ -34,7 +36,7 @@ pub use flow::{APPLY_DELAY, CrowdParams};
 pub use orders::OrderId;
 pub use physics::{Body, BodyQuery};
 pub use units::{
-    Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Tasks, Team, TeamMember,
+    Collider, KineticBody, Mass, Position, PreviousPosition, Resistance, Rotation, Tasks, Team, TeamMember,
     Thrust, Unit, Velocity,
 };
 
@@ -65,6 +67,7 @@ pub struct Game {
     buildings: Vec<Building>,
     next_building_id: BuildingId,
     building_tiles: BTreeMap<usize, BuildingId>,
+    deposits: Vec<ResourceDeposit>,
     resources: BTreeMap<hecs::Entity, u32>,
     participants: std::collections::BTreeSet<hecs::Entity>,
     eliminated: std::collections::BTreeSet<hecs::Entity>,
@@ -109,6 +112,7 @@ impl Game {
             buildings: Vec::new(),
             next_building_id: 0,
             building_tiles: BTreeMap::new(),
+            deposits: Vec::new(),
             resources: BTreeMap::new(),
             participants: Default::default(),
             eliminated: Default::default(),
@@ -127,6 +131,7 @@ impl Game {
             return;
         }
         self.apply_commands();
+        self.update_workers();
         self.refresh_attack_targets();
         self.store_previous_positions();
         let active = self.sweep_orders();
@@ -167,7 +172,15 @@ impl Game {
     pub fn spawn_cannon(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
         let id = self.spawn_unit(pos, team);
         *self.entities.get::<&mut Weapons>(id).unwrap() = crate::example::CANNON_WEAPONS;
+        self.entities.get::<&mut Collider>(id).unwrap().radius *= s!(2);
+        self.entities.get::<&mut Mass>(id).unwrap().0 *= s!(4);
+        self.entities.get::<&mut Thrust>(id).unwrap().0 *= s!(2);
+        self.entities.get::<&mut Resistance>(id).unwrap().0 *= s!(4);
         id
+    }
+
+    pub fn unit_speed(&self, id: hecs::Entity) -> Option<SimScalar> {
+        Some(div(self.entities.get::<&Thrust>(id).ok()?.0, self.entities.get::<&Resistance>(id).ok()?.0))
     }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {

@@ -77,3 +77,20 @@ pub struct Thrust(pub(crate) SimScalar);
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Resistance(pub(crate) SimScalar);
+
+/// Fixed-point unit heading and optional combat aim.
+#[derive(Clone, Copy, Debug)]
+pub struct Rotation { pub forward: SimVec2, pub(crate) aim: Option<SimVec2> }
+impl Default for Rotation {
+    fn default() -> Self { Self { forward: SimVec2::X, aim: None } }
+}
+impl Rotation {
+    pub(crate) fn turn(&mut self, target: SimVec2) {
+        let target = target.normalize_or_zero();
+        if target == SimVec2::ZERO { return; }
+        if self.forward.dot(target) >= crate::s!(0.9659) { self.forward = target; return; }
+        let side = self.forward.perp();
+        let sign = if side.dot(target) < crate::s!(0) { crate::s!(-1) } else { crate::s!(1) };
+        self.forward = (self.forward * crate::s!(0.9659) + side * (sign * crate::s!(0.2588))).normalize_or_zero();
+    }
+}

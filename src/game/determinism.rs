@@ -80,6 +80,8 @@ impl Game {
         hash_vec2(self.map_border, &mut hash);
         self.map.hash_state(&mut hash);
         self.map_dirty.hash(&mut hash);
+        self.deposits.len().hash(&mut hash);
+        for d in &self.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); }
 
         let mut teams: Vec<_> = self
             .entities
@@ -131,6 +133,9 @@ impl Game {
                 self.entities.get::<&super::Weapons>(entity).ok().as_deref(),
                 &mut hash,
             );
+            if let Ok(r) = self.entities.get::<&super::Rotation>(entity) { hash_vec2(r.forward, &mut hash); r.aim.is_some().hash(&mut hash); if let Some(a) = r.aim { hash_vec2(a, &mut hash); } }
+            let worker = self.entities.get::<&super::Worker>(entity).ok();
+            worker.is_some().hash(&mut hash); if let Some(w) = worker { w.hash_state(&mut hash); }
             hash_vec2(p.0, &mut hash);
             hash_vec2(previous.0, &mut hash);
             hash_vec2(velocity.0, &mut hash);
@@ -294,7 +299,7 @@ impl super::Command {
                 team.to_bits().get().hash(hash);
                 hash_vec2(*center, hash);
                 match kind {
-                    super::BuildingType::Gatherer => 0u8.hash(hash),
+                    super::BuildingType::Warehouse => 0u8.hash(hash),
                     super::BuildingType::Producer => 1u8.hash(hash),
                     super::BuildingType::Headquarters => 2u8.hash(hash),
                 }
@@ -304,14 +309,14 @@ impl super::Command {
                 team.to_bits().get().hash(hash);
                 buildings.len().hash(hash);
                 for id in buildings { id.hash(hash); }
-                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash), super::BuildingTask::MakeCannon => 1u8.hash(hash) }
+                (*task as u8).hash(hash);
                 count.hash(hash);
             }
             Self::QueueBuildingTask { team, building, task } => {
                 6u8.hash(hash);
                 team.to_bits().get().hash(hash);
                 building.hash(hash);
-                match task { super::BuildingTask::MakeUnit => 0u8.hash(hash), super::BuildingTask::MakeCannon => 1u8.hash(hash) }
+                (*task as u8).hash(hash);
             }
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);

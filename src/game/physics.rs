@@ -13,13 +13,13 @@ use super::{
     units::{Post, PostPhase},
 };
 
-pub(super) const GRID_CELL_SIZE: SimScalar = s!(8.0);
+pub(super) const GRID_CELL_SIZE: SimScalar = s!(16.0);
 
 const COLLISION_ITERATIONS: usize = 4;
 const MAX_SOLVER_DRIFT: SimScalar = s!(2.0);
 const _: () = assert!(
     GRID_CELL_SIZE.to_bits()
-        >= 2 * TEST_UNIT_COLLIDER.radius.to_bits() + 2 * MAX_SOLVER_DRIFT.to_bits()
+        >= 4 * TEST_UNIT_COLLIDER.radius.to_bits() + 2 * MAX_SOLVER_DRIFT.to_bits()
 );
 
 const TASK_PRIORITY: SimScalar = s!(1.0);
@@ -101,11 +101,12 @@ impl Game {
                 &Resistance,
                 &Collider,
                 &mut Tasks,
+                &mut super::Rotation,
             )>()
             .into_iter_batched(256)
             .par_bridge()
             .for_each(|batch| {
-                for (this, pos, vel, mass, thrust, drag, col, tasks) in batch {
+                for (this, pos, vel, mass, thrust, drag, col, tasks, rotation) in batch {
                     let group = tasks.active_post().map(|post| post.order);
                     if let Some(active) = tasks.active_post().copied()
                         && let Some(post) = &mut tasks.post
@@ -164,18 +165,25 @@ impl Game {
                         && avoid == SimVec2::ZERO
                     {
                         let offset = post.position - pos.0;
+                        if offset == SimVec2::ZERO { vel.0 = SimVec2::ZERO; continue; }
                         let distance = offset.length();
                         let speed = distance
                             .strict_mul(POST_DOCK_GAIN)
                             .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED);
-                        let wanted = offset.normalize_or_zero() * speed;
-                        vel.0 += (wanted - vel.0).clamp_length_max(POST_DOCK_ACCEL.strict_mul(dt));
-
-                        // the last step lands exactly on the post
-                        if distance <= vel.0.length().strict_mul(dt) {
+                        let heading = offset.normalize_or_zero();
+                        rotation.turn(offset);
+                        // Docking is a precise manoeuvre: turn in place before driving.
+                        if rotation.forward != heading && rotation.forward.dot(heading) < s!(0.999) {
+                            vel.0 = SimVec2::ZERO;
+                            continue;
+                        }
+                        let current = vel.0.dot(rotation.forward).max(s!(0));
+                        let speed = current + (speed - current).clamp(-POST_DOCK_ACCEL * dt, POST_DOCK_ACCEL * dt);
+                        if distance <= speed * dt {
                             pos.0 = post.position;
                             vel.0 = SimVec2::ZERO;
                         } else {
+                            vel.0 = rotation.forward * speed;
                             pos.0 += vel.0 * dt;
                         }
                         continue;
@@ -188,7 +196,10 @@ impl Game {
 
                     let steer =
                         (task * TASK_PRIORITY + avoid * AVOID_PRIORITY).clamp_length_max(s!(1.0));
-                    let force = steer * thrust.0 - vel.0 * drag.0;
+                    rotation.turn(rotation.aim.unwrap_or(steer));
+                    let drive = rotation.forward * steer.dot(rotation.forward).max(s!(0));
+                    vel.0 = rotation.forward * vel.0.dot(rotation.forward).max(s!(0));
+                    let force = drive * thrust.0 - vel.0 * drag.0;
 
                     vel.0 += force / mass.0 * dt;
                     pos.0 += vel.0 * dt;

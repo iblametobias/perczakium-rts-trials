@@ -43,7 +43,7 @@ impl Renderer {
         let mid = p + Vec2::splat(size / 2.0);
         match kind {
             BuildingType::Headquarters => shapes::draw_rectangle(mid.x-size/3.0, mid.y-size/3.0, size*2.0/3.0, size*2.0/3.0, c),
-            BuildingType::Gatherer => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
+            BuildingType::Warehouse => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
             BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, size / 4.0, c),
         }
     }
@@ -63,6 +63,10 @@ impl Renderer {
             }
         }
 
+        for d in game.deposits().iter().filter(|d| d.remaining > 0) {
+            let p = camera.to_screen_position(to_screen(d.position));
+            shapes::draw_circle(p.x,p.y,(5.0*camera.zoom).max(2.0),color::GOLD);
+        }
         for building in game.buildings() {
             let p = camera.to_screen_position(to_screen(building.min));
             let s = building.footprint().to_num::<f32>() * camera.zoom;
@@ -70,17 +74,22 @@ impl Renderer {
                 .colors
                 .get(&building.team)
                 .map_or(color::WHITE, |c| *c);
+            if building.construction != 0 {
+                shapes::draw_rectangle(p.x,p.y,s,s,color::Color::new(color.r,color.g,color.b,0.22));
+                shapes::draw_rectangle_lines(p.x,p.y,s,s,2.0,color);
+                continue;
+            }
             shapes::draw_rectangle(p.x, p.y, s, s, color);
             if building.health.current < building.health.max {
                 let fraction = building.health.current.to_num::<f32>() / building.health.max.to_num::<f32>();
                 shapes::draw_rectangle(p.x, p.y - 5.0, s, 3.0, color::DARKGRAY);
                 shapes::draw_rectangle(p.x, p.y - 5.0, s * fraction, 3.0, color::GREEN);
             }
-            // dark square for a gatherer, dark disc for a producer
+            // dark square for a warehouse, dark disc for a producer
             let mid = p + Vec2::splat(s / 2.0);
             match building.kind {
                 BuildingKind::Headquarters => shapes::draw_rectangle_lines(mid.x-s/3.0, mid.y-s/3.0, s*2.0/3.0, s*2.0/3.0, 3.0, color::BLACK),
-                BuildingKind::Gatherer { .. } => shapes::draw_rectangle(
+                BuildingKind::Warehouse => shapes::draw_rectangle(
                     mid.x - s / 5.0,
                     mid.y - s / 5.0,
                     s / 2.5,
@@ -110,9 +119,9 @@ impl Renderer {
             draw_disc(circle, p, (r * 1.4).max(r + 1.5), SELECTION_COLOR);
         }
 
-        for (pos, prev, col, team, weapons) in game
+        for (pos, prev, col, team, weapons, rotation, worker) in game
             .entities
-            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::Weapons>)>()
+            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::Weapons>, &super::Rotation, Option<&super::Worker>)>()
             .iter()
         {
             let color = team
@@ -124,7 +133,9 @@ impl Renderer {
             let radius = col.radius.to_num::<f32>() * camera.zoom;
             if weapons.is_some_and(|w| w.splash) {
                 shapes::draw_rectangle(p.x-radius, p.y-radius, radius*2.0, radius*2.0, color);
-            } else { draw_disc(circle, p, radius, color); }
+            } else if worker.is_some() { shapes::draw_rectangle(p.x-radius,p.y-radius,radius*2.0,radius*2.0,color); } else { draw_disc(circle, p, radius, color); }
+            let heading = to_screen(rotation.forward) * radius;
+            shapes::draw_line(p.x,p.y,p.x+heading.x,p.y+heading.y,1.0, color::BLACK);
         }
 
         for shot in game.projectiles() {

@@ -131,3 +131,27 @@ body.touch #build-panel kbd { display: none; }
 
 #match-result { position: absolute; z-index: 4; top: 8px; left: 50%; transform: translateX(-50%); background: #111922ed; border: 1px solid #477c9b; color: #e7edf3; border-radius: 6px; padding: 8px 14px; font-size: 15px; font-weight: 650; white-space: nowrap; pointer-events: none; }
 #match-result[hidden] { display: none; }
+
+/* Gameplay HUD: fixed slots, matching grids, and separated information panels. */
+#debug-menu[hidden], [hidden] { display: none !important; }
+#build-panel { top: auto; left: auto; bottom: 8px; right: 8px; width: min(270px, 32%); max-width: none; }
+.build-options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+.build-options button, #task-buttons button { min-width: 0; min-height: 46px; white-space: normal; font-size: 11px; padding: 3px; justify-content: center; }
+.build-options button:disabled { opacity: .35; cursor: default; }
+#building-info { position: absolute; z-index: 3; bottom: 8px; right: calc(min(270px, 32%) + 16px); width: min(300px, 34%); background: #111922ed; border: 1px solid #34414d; border-radius: 7px; }
+#task-buttons { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+#unit-info { position: absolute; z-index: 3; bottom: 8px; left: 8px; width: min(270px, 31%); background: #111922ed; border: 1px solid #34414d; border-radius: 7px; }
+#help { bottom: auto; top: 8px; }
+@media(max-width: 650px) {
+  #build-panel { width: 36%; padding: 3px; right: 3px; bottom: 3px; }
+  #building-info { width: 58%; right: calc(36% + 7px); bottom: 3px; padding: 4px; }
+  #unit-info { width: 56%; left: 3px; bottom: 3px; }
+  .build-options button, #task-buttons button { min-height: 40px; font-size: 10px; }
+  .building-mark, .build-options kbd { display: none; }
+}
+
+#selection-count { position: absolute; z-index: 3; top: 8px; left: 8px; margin: 0; background: #111922ed; border: 1px solid #34414d; border-radius: 6px; padding: 6px 9px; pointer-events: none; }
+#help { top: 42px; }
+@media(max-width: 650px) {
+  #building-info:not([hidden]) ~ #unit-info { bottom: 185px; }
+}

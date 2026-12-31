@@ -115,7 +115,7 @@ impl Game {
                     units,
                     destination,
                     append,
-                } => self.order(units, destination, append),
+                } => { self.assign_worker_command(&units, destination); self.order(units, destination, append); },
                 Command::AttackMove { units, destination, append } => self.attack_move(units, destination, append),
                 Command::AttackTarget { units, target, append } => self.attack_target(units, target, append),
                 Command::Rally { team, buildings, destination } => self.set_rally(team, &buildings, destination),

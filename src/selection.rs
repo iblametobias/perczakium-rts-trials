@@ -103,8 +103,9 @@ impl Selection {
         match hit {
             SelectionHit::Unit(id) => {
                 let splash = game.entities.get::<&crate::game::Weapons>(id).is_ok_and(|w| w.splash);
+                let worker = game.entities.satisfies::<&crate::game::Worker>(id);
                 let units = game.units_in(team, to_sim(a), to_sim(b));
-                self.apply_units(units.into_iter().filter(|&id| game.entities.get::<&crate::game::Weapons>(id).is_ok_and(|w| w.splash) == splash), mode);
+                self.apply_units(units.into_iter().filter(|&id| game.entities.get::<&crate::game::Weapons>(id).is_ok_and(|w| w.splash) == splash && game.entities.satisfies::<&crate::game::Worker>(id) == worker), mode);
             }
             SelectionHit::Building(id) => {
                 let Some(building) = game.building(id) else { return };
@@ -212,7 +213,7 @@ mod tests {
         for (owner, x, kind) in [
             (team, 64.0, BuildingType::Producer),
             (team, 128.0, BuildingType::Producer),
-            (team, 192.0, BuildingType::Gatherer),
+            (team, 192.0, BuildingType::Warehouse),
             (team, 256.0, BuildingType::Producer),
             (other, 304.0, BuildingType::Producer),
         ] {

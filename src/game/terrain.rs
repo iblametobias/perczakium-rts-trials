@@ -29,7 +29,7 @@ fn perlin(seed: u64, p: SimVec2) -> SimScalar {
 
 fn fbm(seed: u64, mut p: SimVec2) -> SimScalar {
     let (mut value, mut amplitude) = (s!(0), s!(0.5));
-    for octave in 0..4 {
+    for octave in 0..6 {
         value += perlin(seed.wrapping_add(octave), p) * amplitude;
         p = p * s!(2);
         amplitude = amplitude / s!(2);
@@ -44,8 +44,8 @@ pub fn generate(map: &mut Map, seed: u64, spawns: &[SimVec2]) {
             let tile = ivec2(x, y);
             let p = map.tiles.tile_to_position(tile) + SimVec2::splat(TILE_SIZE / s!(2));
             if spawns.iter().any(|&spawn| (p - spawn).abs().x <= s!(120) && (p - spawn).abs().y <= s!(120)) { continue; }
-            let a = fbm(seed, p / s!(192));
-            if a.abs() <= s!(0.09) && fbm(seed ^ 0x7f4a7c159e3779b9, p / s!(112)) >= s!(0.035) {
+            let a = fbm(seed, p / s!(320));
+            if a.abs() <= s!(0.048) && fbm(seed ^ 0x7f4a7c159e3779b9, p / s!(208)) >= s!(0.065) {
                 *map.tiles.get_mut(tile).unwrap() = Tile::Wall;
             }
         }

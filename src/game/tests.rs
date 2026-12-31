@@ -132,7 +132,11 @@ fn replaced_order_never_applies() {
         for _ in 1..2 * APPLY_DELAY {
             assert_eq!(step(&mut game, unit), start);
         }
-        assert!(step(&mut game, unit).x < start.x);
+        // A reversed order needs time to turn before it drives forward.
+        for _ in 0..12 {
+            assert!(step(&mut game, unit).x <= start.x);
+        }
+        assert!(position(&game, unit).x < start.x);
     }
 }
 
@@ -379,7 +383,7 @@ fn replay_digest(hashes: &[u64]) -> u64 {
 }
 
 /// Recorded on x86_64 Linux. Update it only when a change is meant to alter the simulation.
-const REPLAY_DIGEST: u64 = 0x8bc8_cda6_d5cb_4fa1;
+const REPLAY_DIGEST: u64 = 0x1348_5026_fab9_7b23;
 
 /// Every architecture, OS and build profile has to reproduce the same replay.
 /// The per-tick hashes are written out so two machines can be diffed.
