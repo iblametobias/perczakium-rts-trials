@@ -21,10 +21,9 @@
   <div id="match-result" role="status" hidden></div>
   <section id="build-panel" aria-label="Building placement">
     <div class="build-options">
-      <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><span class="building-mark square"></span>Warehouse · 80 <kbd>G</kbd></button>
-      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 resources / unit"><span class="building-mark round"></span>Producer · 120 <kbd>P</kbd></button>
-      <button type="button" data-building="2" aria-pressed="false" title="Headquarters (Q): train workers">HQ · Free <kbd>Q</kbd></button>
-      <button type="button" data-building="3" aria-pressed="false">Tower · 150 <kbd>T</kbd></button>
+      <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><rect class="building-detail" x="7.2" y="7.2" width="9.6" height="9.6"/></svg><span>Warehouse · 80 <kbd>G</kbd></span></button>
+      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 resources / unit"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="6"/></svg><span>Producer · 120 <kbd>P</kbd></span></button>
+      <button type="button" data-building="3" aria-pressed="false" title="Tower (T)"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="8"/></svg><span>Tower · 150 <kbd>T</kbd></span></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
@@ -41,18 +40,31 @@
     <section id="building-info" hidden>
       <strong id="building-name"></strong>
       <div id="building-health"></div>
+      <div class="unit-hp-track"><div id="building-hp-bar"></div></div>
+      <div id="building-size"></div>
+      <div id="building-role"></div>
+      <div id="building-upgrades"></div>
       <div id="building-queue"></div>
       <div id="task-buttons">
-        <button id="make-unit" type="button" hidden title="Ctrl-click to queue up to 10">Infantry · 20</button>
-        <button id="make-scout" type="button">Scout · 25</button>
-        <button id="make-heavy" type="button">Heavy · 55</button>
-        <button id="make-ranged" type="button">Ranged · 40</button>
-        <button id="make-worker" type="button" title="Ctrl-click to queue up to 10">Worker · 30</button>
-        <button id="make-cannon" type="button" hidden>Cannon · 600</button>
-        <button id="speed-upgrade" type="button">Speed · 180</button>
-        <button id="unlock-cannon" type="button">Unlock · 250</button>
-        <button id="cancel-task" type="button" title="Ctrl-click to cancel up to ten per building">Cancel queue</button>
-        <button id="delete-building" type="button">Delete (Del)</button>
+        <button id="make-unit" type="button" data-task="0" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M7 21v-8l5-3 5 3v8M4 13l3 2m10 0 3-2"/></svg><span class="task-label">Infantry</span></button>
+        <button id="make-scout" type="button" data-task="5" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 4 9 8-9 8m9-16 9 8-9 8"/></svg><span class="task-label">Scout</span></button>
+        <button id="make-heavy" type="button" data-task="6" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v6c0 5 4 8 9 10 5-2 9-5 9-10V6zM8 12h8"/></svg><span class="task-label">Heavy</span></button>
+        <button id="make-ranged" type="button" data-task="7" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/></svg><span class="task-label">Ranged</span></button>
+        <button id="make-worker" type="button" data-task="2" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 21 13-13M3 9a11 11 0 0 1 12-6l6 6-4 4L5 5"/></svg><span class="task-label">Worker</span></button>
+        <button id="make-cannon" type="button" data-task="1" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 19 5l2 4-16 8zM4 17h15"/><circle cx="9" cy="19" r="3"/></svg><span class="task-label">Cannon</span></button>
+        <button id="speed-upgrade" type="button" data-task="3" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 2-9 12h7l-2 8 9-12h-7z"/></svg><span class="task-label">Speed</span></button>
+        <button id="unlock-cannon" type="button" data-task="4" hidden title="Ctrl-click to queue up to 10"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0M12 15v3"/></svg><span class="task-label">Unlock</span></button>
+        <button id="cancel-task" type="button" hidden title="Ctrl-click to cancel up to ten per building"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4m0 6h6M4 10a9 9 0 1 1 2 9"/></svg><span class="task-label">Cancel queue</span></button>
+        <button id="delete-building" type="button" hidden title="Delete selected buildings (Del)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg><span class="task-label">Delete</span></button>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
+        <div class="empty-task-slot" aria-hidden="true"></div>
       </div>
       <div id="task-status" role="status"></div>
     </section>
@@ -77,7 +89,7 @@
   <div id="help" hidden>
     <button id="close-help" type="button" aria-label="Close controls hint" title="Close">×</button>
     <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit or building, double-tap for the visible type, or drag to select units. <b>Move</b>: tap to order the selection. <b>Patrol</b>: choose a destination. Wall editing requires sandbox mode.</span>
-    <span class="mouse-help">Default bindings: <kbd>Alt</kbd>+<kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, press <kbd>R</kbd>, then right-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Press <kbd>A</kbd>, then right-click to attack-move. Ctrl+1–9 stores a control group, 1–9 recalls it. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click Make unit queues up to 10.</span>
+    <span class="mouse-help">Default bindings: <kbd>Alt</kbd>+<kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, press <kbd>R</kbd>, then right-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Press <kbd>A</kbd>, then right-click to attack-move. Ctrl+1–9 stores a control group, 1–9 recalls it. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click a production task to queue up to 10.</span>
     <span id="connection"></span>
   </div>
 </main>
@@ -534,18 +546,19 @@
     confirmBuild.disabled = !touchPlacement || !candidate?.valid || buildBusy;
   }
   function updateBuildControls() {
+    document.getElementById('build-panel').style.setProperty('--building-color', COLORS[activeTeam] ?? '#aebbc7');
     for (const button of document.querySelectorAll('[data-building]')) {
       const active = Number(button.dataset.building) === buildingKind;
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
-      button.disabled = activeTeam < 0 || scenarioBusy || (Number(button.dataset.building) === 2 && !!snapshot?.buildings.some(b=>b[0]===activeTeam && b[3]===2));
+      button.disabled = activeTeam < 0 || scenarioBusy;
     }
     document.getElementById('build-actions').hidden = buildingKind === null;
     confirmBuild.hidden = !touchPlacement;
     updateBuildStatus(currentBuilding());
   }
   function chooseBuilding(kind) {
-    if (kind !== null && (activeTeam < 0 || scenarioBusy)) return;
+    if (kind !== null && (activeTeam < 0 || scenarioBusy || ![0, 1, 3].includes(kind))) return;
     buildingKind = kind;
     if (kind !== null) keybinds.reset();
     lastClick = null;
@@ -593,38 +606,60 @@
   function selectedBuildingRows() {
     return snapshot?.buildings.filter(b => b[0] === activeTeam && selectedBuildings.has(b[4])) ?? [];
   }
+  const taskNames = ['Infantry', 'Cannon', 'Worker', 'Speed', 'Unlock', 'Scout', 'Heavy', 'Ranged'];
+  const buildingNames = ['Warehouse', 'Producer', 'Headquarters', 'Tower'];
+  const taskButtons = [...document.querySelectorAll('[data-task]')];
+  const emptyTaskSlots = [...document.querySelectorAll('.empty-task-slot')];
   function updateBuildingInfo() {
     const panel = document.getElementById('building-info');
     const rows = selectedBuildingRows();
     panel.hidden = !rows.length || buildingKind !== null;
-    if (!rows.length) return;
-    const allProducers = rows.every(b => b[3] === 1), allWarehouses = rows.every(b => b[3] === 0);
-    const name = allProducers ? 'Producer' : allWarehouses ? 'Warehouse' : rows.every(b => b[3] === 2) ? 'Headquarters' : rows.every(b => b[3] === 3) ? 'Tower' : 'Mixed buildings';
+    if (panel.hidden) return;
+    const kind = rows.every(b => b[3] === rows[0][3]) ? rows[0][3] : null;
+    const name = kind === null ? 'Mixed buildings' : buildingNames[kind];
     const sum = index => rows.reduce((total, b) => total + b[index], 0);
-    document.getElementById('building-name').textContent = rows.length > 1 ? `${rows.length} ${name}${allProducers || allWarehouses ? 's' : ''}` : name;
-    document.getElementById('building-health').textContent = `HP ${sum(5).toFixed(0)} / ${sum(6).toFixed(0)}`;
-    const complete = rows.filter(b => b[11] === 0);
-    const queue = sum(7);
-    const queuedNames = rows.flatMap(b=>b[14] ?? []).slice(0,6).map(i=>["Infantry","Cannon","Worker","Speed","Unlock","Scout","Heavy","Ranged"][i]).join(" · ");
-    document.getElementById('building-queue').textContent = `Queue: ${queue}${queue ? ' · ' + (Math.min(...rows.filter(b => b[7] > 0).map(b => b[8])) / 20).toFixed(1) + 's to next' : ''}${sum(11) ? ' · Build: ' + sum(11) : ''}${queuedNames ? " | "+queuedNames+(queue>6?" …":"") : ""}`;
-    const teamUnits = snapshot.units.filter(u => u[1] === activeTeam).length + snapshot.buildings.filter(b=>b[0]===activeTeam).flatMap(b=>b[14]??[]).filter(t=>t!==3&&t!==4).length;
-    const pending = new Set(snapshot.buildings.filter(b=>b[0]===activeTeam).flatMap(b=>b[14]??[]));
-    const specs = [
-      ['make-unit',20,complete.some(b=>b[3]===1),true],
-      ['make-scout',25,complete.some(b=>b[3]===1),true],
-      ['make-heavy',55,complete.some(b=>b[3]===1),true],
-      ['make-ranged',40,complete.some(b=>b[3]===1),true],
-      ['make-worker',30,complete.some(b=>b[3]===2),true],
-      ['make-cannon',600,complete.some(b=>b[3]===1&&b[13]),true],
-      ['speed-upgrade',180,complete.some(b=>b[3]===1&&!b[12])&&!pending.has(3),false],
-      ['unlock-cannon',250,complete.some(b=>b[3]===1&&!b[13])&&!pending.has(4),false],
-    ];
-    document.getElementById("cancel-task").disabled = !queue || taskBusy;
-    for (const [id,cost,enabled,production] of specs) {
-      const button = document.getElementById(id);
-      button.hidden = false;
-      button.disabled = !enabled || taskBusy || snapshot.resources[activeTeam] < cost || (production && teamUnits >= snapshot.teamCap);
+    const set = (id, value) => document.getElementById(id).textContent = value;
+    set('building-name', rows.length > 1 ? `${rows.length} ${name}` : name);
+    set('building-health', `HP ${sum(5).toFixed(0)} / ${sum(6).toFixed(0)}`);
+    document.getElementById('building-hp-bar').style.width = `${Math.max(0, Math.min(1, sum(5) / sum(6))) * 100}%`;
+    const sizes = [...new Set(rows.map(b => b[9]))];
+    set('building-size', sizes.length === 1 ? `Size: ${sizes[0]} × ${sizes[0]}` : 'Size: mixed');
+    const [damage, range, reload] = snapshot.towerStats;
+    set('building-role', [
+      'Resource drop-off', 'Trains military units · Rally point',
+      'Trains workers · Resource drop-off', `Attack: ${damage} dmg · ${range} range · ${reload}s`
+    ][kind] ?? '');
+    set('building-upgrades', kind === 1 ? `Research: Speed ${rows[0][12] ? '✓' : '–'} · Cannon ${rows[0][13] ? '✓' : '–'}` : '');
+    const queue = sum(7), work = sum(11);
+    const queuedNames = rows.flatMap(b => b[14]).slice(0, 6).map(i => taskNames[i]).join(' · ');
+    const next = queue ? Math.min(...rows.filter(b => b[7] > 0).map(b => b[8])) / snapshot.ticksPerSecond : 0;
+    set('building-queue', [
+      rows.some(b => b[3] === 1 || b[3] === 2) ? `Queue: ${queue}${queue ? ' · ' + next.toFixed(1) + 's to next' : ''}` : '',
+      work ? `Construction: ${work} work left` : '',
+      queuedNames ? queuedNames + (queue > 6 ? ' …' : '') : ''
+    ].filter(Boolean).join(' | '));
+
+    const teamUnits = snapshot.units.filter(u => u[1] === activeTeam).length +
+      snapshot.buildings.filter(b => b[0] === activeTeam).flatMap(b => b[14]).filter(t => t !== 3 && t !== 4).length;
+    for (const button of taskButtons) {
+      const task = Number(button.dataset.task);
+      const offers = rows.flatMap(b => b[15].filter(([code]) => code === task).map(([, cost]) => ({cost, cap: b[16]})));
+      button.hidden = !offers.length;
+      if (!offers.length) continue;
+      const costs = offers.map(o => o.cost);
+      const min = Math.min(...costs), max = Math.max(...costs);
+      button.querySelector('.task-label').textContent = `${taskNames[task]} · ${min === max ? min : min + '–' + max}`;
+      button.disabled = taskBusy || scenarioBusy || snapshot.finished || !offers.some(o =>
+        snapshot.resources[activeTeam] >= o.cost && (task === 3 || task === 4 || teamUnits < o.cap));
     }
+    const cancel = document.getElementById('cancel-task');
+    cancel.hidden = !queue;
+    cancel.disabled = taskBusy || scenarioBusy || snapshot.finished;
+    const remove = document.getElementById('delete-building');
+    remove.hidden = false;
+    remove.disabled = taskBusy || scenarioBusy || snapshot.finished;
+    const visibleActions = taskButtons.filter(button => !button.hidden).length + Number(!cancel.hidden) + Number(!remove.hidden);
+    emptyTaskSlots.forEach((slot, i) => { slot.hidden = i >= 9 - visibleActions; });
   }
   function updateUnitInfo() {
     const panel = document.getElementById('unit-info');
@@ -656,14 +691,10 @@
     const action = keybinds.standalone(eventChord(event, 'LMB'));
     return action === 'select_remove' || action === 'select_remove_shift';
   }
-  document.getElementById('make-unit').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1));
-  for (const [id,task] of [['make-scout',5],['make-heavy',6],['make-ranged',7]]) document.getElementById(id).addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, task));
+  for (const button of taskButtons) {
+    button.addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, Number(button.dataset.task)));
+  }
   document.getElementById('cancel-task').addEventListener('click', event => post('/api/cancel-task', { team:activeTeam, buildings:[...selectedBuildings], count:multiClick(event)?10:1 }).catch(report));
-  document.getElementById('make-worker').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 2));
-  document.getElementById('speed-upgrade').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 3));
-  document.getElementById('unlock-cannon').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 4));
-
-  document.getElementById('make-cannon').addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, 1));
   function deleteBuildings() {
     if (activeTeam < 0 || !selectedBuildings.size) return;
     post('/api/delete-buildings', { team:activeTeam, buildings:[...selectedBuildings] }).catch(report);
@@ -1038,7 +1069,7 @@
     else if (action === 'hold') holdUnits();
     else if (action === 'cycle') cycleTargets();
     else if (action.startsWith('build_')) {
-      const kind = {build_warehouse:0,build_producer:1,build_hq:2,build_tower:3}[action];
+      const kind = {build_warehouse:0,build_producer:1,build_tower:3}[action];
       if (kind !== undefined) { touchPlacement = false; chooseBuilding(kind); }
     } else if (action === 'paint' || action === 'erase') {
       if (snapshot?.sandbox) {

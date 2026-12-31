@@ -17,6 +17,7 @@ pub enum BuildingTask { MakeUnit, MakeCannon, MakeWorker, UpgradeSpeed, UnlockCa
 
 impl BuildingTask {
     pub const ALL: [Self; 8] = [Self::MakeUnit, Self::MakeCannon, Self::MakeWorker, Self::UpgradeSpeed, Self::UnlockCannon, Self::MakeScout, Self::MakeHeavy, Self::MakeRanged];
+    pub const MENU_ORDER: [Self; 8] = [Self::MakeUnit, Self::MakeScout, Self::MakeHeavy, Self::MakeRanged, Self::MakeWorker, Self::MakeCannon, Self::UpgradeSpeed, Self::UnlockCannon];
     pub fn from_code(code: u8) -> Option<Self> { Self::ALL.get(code as usize).copied() }
     pub fn unit_kind(self) -> Option<UnitKind> { Some(match self {
         Self::MakeUnit => UnitKind::Infantry, Self::MakeCannon => UnitKind::Cannon, Self::MakeWorker => UnitKind::Worker,
@@ -121,6 +122,10 @@ pub struct Upgrades { pub speed: bool, pub cannon: bool }
 pub(super) struct TowerCooldown(pub(super) u32);
 
 impl Building {
+    pub const TOWER_RANGE: SimScalar = s!(80);
+    pub const TOWER_DAMAGE: SimScalar = s!(18);
+    pub const TOWER_RELOAD: u32 = 20;
+
     pub fn size() -> SimScalar { TILE_SIZE * SimScalar::strict_from_num(SIZE_TILES) }
     pub fn building_type(&self) -> BuildingType {
         match self.kind {
@@ -171,6 +176,12 @@ pub struct BuildingInfo {
     pub rally: Option<SimVec2>,
 }
 impl BuildingInfo {
+    pub fn task_cost(&self, task: BuildingTask) -> u32 {
+        task.cost(match self.kind { BuildingKind::Producer { cost, .. } => cost, _ => 20 })
+    }
+    pub fn unit_cap(&self, default: u32) -> u32 {
+        match self.kind { BuildingKind::Producer { unit_cap, .. } => unit_cap, _ => default }
+    }
     pub fn footprint(&self) -> SimScalar { self.size }
     pub fn building_type(&self) -> BuildingType { Building { kind: self.kind }.building_type() }
     pub fn max(&self) -> SimVec2 { self.min + SimVec2::splat(self.size) }
@@ -403,25 +414,30 @@ impl Game {
         self.can_queue_task(team, id, BuildingTask::MakeUnit)
     }
 
-    pub fn can_queue_task(&self, team: hecs::Entity, id: Entity, task: BuildingTask) -> bool {
+    /// Contextual availability, independent of temporary resource and population limits.
+    pub fn building_task_available(&self, team: Entity, id: Entity, task: BuildingTask) -> bool {
         let Some(b) = building_site(&self.entities, id) else { return false };
         if b.team != team || b.construction != 0 || self.is_eliminated(team) { return false; }
         if !self.entities.satisfies::<&Production>(id) { return false; }
         let upgrades = self.entities.get::<&Upgrades>(b.team).ok();
-        let (base, cap) = match b.kind {
-            BuildingKind::Producer { cost, unit_cap, .. } => (cost, unit_cap),
-            BuildingKind::Headquarters => (20, self.building_unit_cap),
-            _ => return false,
-        };
-        let allowed = match task {
+        match task {
             BuildingTask::MakeWorker => matches!(b.kind, BuildingKind::Headquarters),
             BuildingTask::MakeUnit | BuildingTask::MakeScout | BuildingTask::MakeHeavy | BuildingTask::MakeRanged => matches!(b.kind, BuildingKind::Producer { .. }),
             BuildingTask::MakeCannon => matches!(b.kind, BuildingKind::Producer { .. }) && upgrades.as_ref().is_some_and(|u| u.cannon),
             BuildingTask::UpgradeSpeed | BuildingTask::UnlockCannon => matches!(b.kind, BuildingKind::Producer { .. })
                 && upgrades.as_ref().is_some_and(|u| if task == BuildingTask::UpgradeSpeed { !u.speed } else { !u.cannon })
                 && !self.entities.query::<(&TeamMember, &Production)>().iter().any(|(t,p)| t.0 == team && p.tasks.contains(&task)),
+        }
+    }
+
+    pub fn can_queue_task(&self, team: Entity, id: Entity, task: BuildingTask) -> bool {
+        if !self.building_task_available(team, id, task) { return false; }
+        let Ok(b) = self.entities.get::<&Building>(id) else { return false };
+        let (base, cap) = match b.kind {
+            BuildingKind::Producer { cost, unit_cap, .. } => (cost, unit_cap),
+            _ => (20, self.building_unit_cap),
         };
-        allowed && self.resources(team) >= task.cost(base)
+        self.resources(team) >= task.cost(base)
             && (!task.is_unit() || self.committed_units(team) < cap as usize)
     }
 
@@ -572,6 +588,31 @@ mod tests {
 
     fn units(game: &Game) -> usize {
         game.entities.query::<&Unit>().iter().count()
+    }
+
+    #[test]
+    fn task_availability_is_contextual_not_affordability() {
+        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let team = game.spawn_team();
+        let enemy = game.spawn_team();
+        assert!(game.place_building(team, SimVec2::from_ints(64,64), PRODUCER));
+        let id = game.buildings().next().unwrap().id;
+        assert!(game.building_task_available(team, id, BuildingTask::MakeUnit));
+        assert!(!game.can_queue_task(team, id, BuildingTask::MakeUnit));
+        assert!(!game.building_task_available(enemy, id, BuildingTask::MakeUnit));
+        assert!(!game.building_task_available(team, id, BuildingTask::MakeWorker));
+        assert!(!game.building_task_available(team, id, BuildingTask::MakeCannon));
+        game.set_starting_resources(team, 1000);
+        assert!(game.queue_building_task(team, id, BuildingTask::UnlockCannon));
+        assert!(!game.building_task_available(team, id, BuildingTask::UnlockCannon));
+        game.cancel_building_tasks(team, &[id], 1);
+        assert!(game.building_task_available(team, id, BuildingTask::UnlockCannon));
+        assert!(game.queue_building_task(team, id, BuildingTask::UnlockCannon));
+        for _ in 0..400 { game.update_buildings(); }
+        assert!(!game.building_task_available(team, id, BuildingTask::UnlockCannon));
+        assert!(game.building_task_available(team, id, BuildingTask::MakeCannon));
+        game.entities.query_one_mut::<&mut Construction>(id).unwrap().0 = 1;
+        assert!(BuildingTask::ALL.into_iter().all(|task| !game.building_task_available(team, id, task)));
     }
 
     #[test]

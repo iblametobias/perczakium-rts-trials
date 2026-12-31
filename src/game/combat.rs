@@ -694,19 +694,19 @@ impl Game {
             let center = (b.min + b.max()) / s!(2);
             let max = b.max();
             let mut best = None;
-            grid.for_each_near(center, s!(80) + b.size + max_radius, |other| {
+            grid.for_each_near(center, Building::TOWER_RANGE + b.size + max_radius, |other| {
                 if other.team == b.team || eliminated.contains(&other.team) { return; }
                 let edge = other.position.clamp(b.min, max);
                 let delta = other.position - edge;
                 let d2 = delta.length_squared();
-                let reach = s!(80) + other.radius;
+                let reach = Building::TOWER_RANGE + other.radius;
                 if d2 > reach * reach || best.is_some_and(|candidate| candidate <= (d2, other.entity)) { return; }
                 let from = edge + delta.normalize_or_zero() * s!(0.1);
                 if map.can_see(from, other.position) { best = Some((d2, other.entity)); }
             });
             if let Some((_, target)) = best {
-                cd.0 = 20;
-                hits.push(Hit { target, damage: s!(18) });
+                cd.0 = Building::TOWER_RELOAD;
+                hits.push(Hit { target, damage: Building::TOWER_DAMAGE });
             }
         }
         self.move_projectiles(max_radius, &buildings, &mut hits);

@@ -25,7 +25,7 @@
 | `F3` | Toggle debug stats |
 | `B` (hold) | Build walls under the cursor (sandbox only) |
 | `V` (hold) | Erase walls under the cursor (sandbox only) |
-| `Q` / `G` / `P` / `T` | Choose HQ / Warehouse / Producer / Tower (also in the building palette) |
+| `G` / `P` / `T` | Choose Warehouse / Producer / Tower (also in the building palette) |
 | Left click in placement mode | Place the selected building |
 | Right click / Escape in placement mode | Cancel placement |
 | `Escape`/`Quit` | Cancel a pending sequence or exit and print profiler statistics |
@@ -72,7 +72,7 @@ Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8
 
 A Tower (150 resources, 9 worker-seconds) has 650 HP and automatically deals 18 damage once per second to the nearest visible hostile unit within 80 units of its footprint. It does not attack buildings or fire during construction.
 
-Choose a team, then a building in the palette or press Q/G/P/T. The green or red preview reflects availability, affordability and the tile-aligned footprint (8×8 for HQ, 4×4 otherwise). Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
+Choose a team, then a building in the palette or press G/P/T. Normal matches provide headquarters at the start. The green or red preview reflects availability, affordability and the tile-aligned footprint (4×4 tiles). Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
 The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. Each team starts with one completed HQ and cannot build another while it exists. In scenarios without an HQ, its blueprint is free and takes 8 worker-seconds to build. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
 

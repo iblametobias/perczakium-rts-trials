@@ -13,7 +13,7 @@ use crate::{
     presentation::to_screen,
 };
 
-use super::{BuildingKind, BuildingType, Collider, Game, Health, Position, PreviousPosition, TeamMember};
+use super::{BuildingType, Collider, Game, Health, Position, PreviousPosition, TeamMember};
 
 const CIRCLE_TEXTURE_SIZE: u16 = 32;
 const SELECTION_COLOR: color::Color = color::GREEN;
@@ -49,6 +49,18 @@ impl Renderer {
         }
     }
 
+    /// Draw the same top-down building shape in the world and the placement palette.
+    pub fn draw_building_icon(kind: BuildingType, p: Vec2, s: f32, team_color: color::Color) {
+        shapes::draw_rectangle(p.x, p.y, s, s, team_color);
+        let mid = p + Vec2::splat(s / 2.0);
+        match kind {
+            BuildingType::Headquarters => shapes::draw_rectangle_lines(mid.x-s/3.0, mid.y-s/3.0, s*2.0/3.0, s*2.0/3.0, 3.0, color::BLACK),
+            BuildingType::Warehouse => shapes::draw_rectangle(mid.x-s/5.0, mid.y-s/5.0, s/2.5, s/2.5, color::BLACK),
+            BuildingType::Tower => shapes::draw_circle_lines(mid.x, mid.y, s/3.0, 3.0, color::BLACK),
+            BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, s/4.0, color::BLACK),
+        }
+    }
+
     pub fn render(
         &mut self,
         game: &Game,
@@ -80,27 +92,11 @@ impl Renderer {
                 shapes::draw_rectangle_lines(p.x,p.y,s,s,2.0,color);
                 continue;
             }
-            shapes::draw_rectangle(p.x, p.y, s, s, color);
+            Self::draw_building_icon(building.building_type(), p, s, color);
             if building.health.current < building.health.max {
                 let fraction = building.health.current.to_num::<f32>() / building.health.max.to_num::<f32>();
                 shapes::draw_rectangle(p.x, p.y - 5.0, s, 3.0, color::DARKGRAY);
                 shapes::draw_rectangle(p.x, p.y - 5.0, s * fraction, 3.0, color::GREEN);
-            }
-            // dark square for a warehouse, dark disc for a producer
-            let mid = p + Vec2::splat(s / 2.0);
-            match building.kind {
-                BuildingKind::Headquarters => shapes::draw_rectangle_lines(mid.x-s/3.0, mid.y-s/3.0, s*2.0/3.0, s*2.0/3.0, 3.0, color::BLACK),
-                BuildingKind::Warehouse => shapes::draw_rectangle(
-                    mid.x - s / 5.0,
-                    mid.y - s / 5.0,
-                    s / 2.5,
-                    s / 2.5,
-                    color::BLACK,
-                ),
-                BuildingKind::Tower => shapes::draw_circle_lines(mid.x, mid.y, s / 3.0, 3.0, color::BLACK),
-                BuildingKind::Producer { .. } => {
-                    shapes::draw_circle(mid.x, mid.y, s / 4.0, color::BLACK)
-                }
             }
         }
 

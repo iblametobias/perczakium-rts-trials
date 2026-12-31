@@ -174,7 +174,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
         let queue = b.tasks.iter().map(|task| (*task as u8).to_string()).collect::<Vec<_>>().join(",");
-        let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}]]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
+        let offers = BuildingTask::MENU_ORDER.into_iter()
+            .filter(|&task| state.world.game.building_task_available(b.team, b.id, task))
+            .map(|task| format!("[{},{}]", task as u8, b.task_cost(task))).collect::<Vec<_>>().join(",");
+        let cap = b.unit_cap(state.world.game.building_unit_cap);
+        let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}],[{offers}],{cap}]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
     }
     json.push_str("],\"deposits\":[");
     for (i,d) in state.world.game.deposits().iter().enumerate() {
@@ -194,9 +198,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
     let finished = state.world.game.match_finished();
     let _ = write!(
         json,
-        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":[{stats}],\"teamCap\":{}}}",
+        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":[{stats}],\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
         state.sandbox, Building::size().to_num::<f32>(),
-        resources.join(","), state.world.game.building_unit_cap
+        resources.join(","), state.world.game.building_unit_cap,
+        Building::TOWER_DAMAGE.to_num::<f32>(), Building::TOWER_RANGE.to_num::<f32>(),
+        Building::TOWER_RELOAD as f32 / TICKS_PER_SECOND as f32
     );
     json
 }
