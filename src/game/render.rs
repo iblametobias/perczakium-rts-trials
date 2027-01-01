@@ -37,13 +37,29 @@ impl Renderer {
     ) {
         let p = camera.to_screen_position(to_screen(game.building_min_kind(center, kind)));
         let size = kind.footprint().to_num::<f32>() * camera.zoom;
-        let c = if affordable && game.can_place_building_kind(center, kind) { color::GREEN } else { color::RED };
+        let c = if affordable && game.can_place_building_kind(center, kind) {
+            color::GREEN
+        } else {
+            color::RED
+        };
         shapes::draw_rectangle(p.x, p.y, size, size, color::Color::new(c.r, c.g, c.b, 0.35));
         shapes::draw_rectangle_lines(p.x, p.y, size, size, 2.0, c);
         let mid = p + Vec2::splat(size / 2.0);
         match kind {
-            BuildingType::Headquarters => shapes::draw_rectangle(mid.x-size/3.0, mid.y-size/3.0, size*2.0/3.0, size*2.0/3.0, c),
-            BuildingType::Warehouse => shapes::draw_rectangle(mid.x - size / 5.0, mid.y - size / 5.0, size / 2.5, size / 2.5, c),
+            BuildingType::Headquarters => shapes::draw_rectangle(
+                mid.x - size / 3.0,
+                mid.y - size / 3.0,
+                size * 2.0 / 3.0,
+                size * 2.0 / 3.0,
+                c,
+            ),
+            BuildingType::Warehouse => shapes::draw_rectangle(
+                mid.x - size / 5.0,
+                mid.y - size / 5.0,
+                size / 2.5,
+                size / 2.5,
+                c,
+            ),
             BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, size / 4.0, c),
             BuildingType::Tower => shapes::draw_circle_lines(mid.x, mid.y, size / 3.0, 3.0, c),
         }
@@ -54,10 +70,25 @@ impl Renderer {
         shapes::draw_rectangle(p.x, p.y, s, s, team_color);
         let mid = p + Vec2::splat(s / 2.0);
         match kind {
-            BuildingType::Headquarters => shapes::draw_rectangle_lines(mid.x-s/3.0, mid.y-s/3.0, s*2.0/3.0, s*2.0/3.0, 3.0, color::BLACK),
-            BuildingType::Warehouse => shapes::draw_rectangle(mid.x-s/5.0, mid.y-s/5.0, s/2.5, s/2.5, color::BLACK),
-            BuildingType::Tower => shapes::draw_circle_lines(mid.x, mid.y, s/3.0, 3.0, color::BLACK),
-            BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, s/4.0, color::BLACK),
+            BuildingType::Headquarters => shapes::draw_rectangle_lines(
+                mid.x - s / 3.0,
+                mid.y - s / 3.0,
+                s * 2.0 / 3.0,
+                s * 2.0 / 3.0,
+                3.0,
+                color::BLACK,
+            ),
+            BuildingType::Warehouse => shapes::draw_rectangle(
+                mid.x - s / 5.0,
+                mid.y - s / 5.0,
+                s / 2.5,
+                s / 2.5,
+                color::BLACK,
+            ),
+            BuildingType::Tower => {
+                shapes::draw_circle_lines(mid.x, mid.y, s / 3.0, 3.0, color::BLACK)
+            }
+            BuildingType::Producer => shapes::draw_circle(mid.x, mid.y, s / 4.0, color::BLACK),
         }
     }
 
@@ -71,54 +102,97 @@ impl Renderer {
         for (i, &tile) in (&game.map.tiles).into_iter().enumerate() {
             let p = camera.to_screen_position(to_screen(game.map.tiles.index_to_position(i)));
             let s = TILE_SIZE.to_num::<f32>() * camera.zoom;
-            let screen=Vec2::from(macroquad::miniquad::window::screen_size());
-            if p.x+s<0.0 || p.y+s<0.0 || p.x>screen.x || p.y>screen.y { continue; }
-            let (r,g,b) = match tile {
-                Tile::Open => (29,37,42), Tile::Mountain => (78,82,85), Tile::Rocky => (106,84,76),
-                Tile::Pond => (46,76,80), Tile::Water => (25,53,65),
+            let screen = Vec2::from(macroquad::miniquad::window::screen_size());
+            if p.x + s < 0.0 || p.y + s < 0.0 || p.x > screen.x || p.y > screen.y {
+                continue;
+            }
+            let (r, g, b) = match tile {
+                Tile::Open => (29, 37, 42),
+                Tile::Mountain => (78, 82, 85),
+                Tile::Rocky => (106, 84, 76),
+                Tile::Pond => (46, 76, 80),
+                Tile::Water => (25, 53, 65),
             };
             let shade = ((i.wrapping_mul(2654435761) >> 11) & 7) as u8;
-            shapes::draw_rectangle(p.x,p.y,s,s,color::Color::from_rgba(r+shade,g+shade,b+shade,255));
-            if s>=5.0 {
-                let c=color::Color::from_rgba(r+12,g+12,b+12,255);
-                shapes::draw_rectangle(p.x,p.y,s/2.0,s/2.0,c);
-                shapes::draw_rectangle(p.x+s/2.0,p.y+s/2.0,s/2.0,s/2.0,c);
+            shapes::draw_rectangle(
+                p.x,
+                p.y,
+                s,
+                s,
+                color::Color::from_rgba(r + shade, g + shade, b + shade, 255),
+            );
+            if s >= 5.0 {
+                let c = color::Color::from_rgba(r + 12, g + 12, b + 12, 255);
+                shapes::draw_rectangle(p.x, p.y, s / 2.0, s / 2.0, c);
+                shapes::draw_rectangle(p.x + s / 2.0, p.y + s / 2.0, s / 2.0, s / 2.0, c);
             }
         }
 
         for d in game.deposits().iter().filter(|d| d.remaining > 0) {
             let p = camera.to_screen_position(to_screen(d.position));
-            let z=camera.zoom;
-            let seed=super::terrain::noise(73,d.position.x.to_num::<i32>(),d.position.y.to_num::<i32>());
-            if d.kind==super::ResourceKind::Ore {
-                shapes::draw_poly(p.x,p.y,6,4.0*z,30.0,color::Color::from_rgba(174,77,52,255));
-                shapes::draw_poly(p.x-z,p.y-z,6,2.4*z,30.0,color::Color::from_rgba(205,105,73,255));
+            let z = camera.zoom;
+            let seed = super::terrain::noise(
+                73,
+                d.position.x.to_num::<i32>(),
+                d.position.y.to_num::<i32>(),
+            );
+            if d.kind == super::ResourceKind::Ore {
+                shapes::draw_poly(
+                    p.x,
+                    p.y,
+                    6,
+                    4.0 * z,
+                    30.0,
+                    color::Color::from_rgba(174, 77, 52, 255),
+                );
+                shapes::draw_poly(
+                    p.x - z,
+                    p.y - z,
+                    6,
+                    2.4 * z,
+                    30.0,
+                    color::Color::from_rgba(205, 105, 73, 255),
+                );
             } else {
                 for j in 0..3 {
-                    let h=(seed>>(j*16)) as u16;
-                    let x=(f32::from(h%7)-3.0)*z;
-                    let y=(f32::from((h>>3)%7)-3.0)*z;
-                    let r=(2.0+f32::from((h>>6)%3)*0.45)*z;
-                    shapes::draw_circle(p.x+x,p.y+y,r,color::Color::from_rgba(116+j*9,108+j*9,133+j*9,255));
-                    shapes::draw_circle(p.x+x-z/2.0,p.y+y-z/2.0,r/2.0,color::Color::from_rgba(151,142,166,255));
+                    let h = (seed >> (j * 16)) as u16;
+                    let x = (f32::from(h % 7) - 3.0) * z;
+                    let y = (f32::from((h >> 3) % 7) - 3.0) * z;
+                    let r = (2.0 + f32::from((h >> 6) % 3) * 0.45) * z;
+                    shapes::draw_circle(
+                        p.x + x,
+                        p.y + y,
+                        r,
+                        color::Color::from_rgba(116 + j * 9, 108 + j * 9, 133 + j * 9, 255),
+                    );
+                    shapes::draw_circle(
+                        p.x + x - z / 2.0,
+                        p.y + y - z / 2.0,
+                        r / 2.0,
+                        color::Color::from_rgba(151, 142, 166, 255),
+                    );
                 }
             }
         }
         for building in game.buildings() {
             let p = camera.to_screen_position(to_screen(building.min));
             let s = building.footprint().to_num::<f32>() * camera.zoom;
-            let color = self
-                .colors
-                .get(&building.team)
-                .map_or(color::WHITE, |c| *c);
+            let color = self.colors.get(&building.team).map_or(color::WHITE, |c| *c);
             if building.construction != 0 {
-                shapes::draw_rectangle(p.x,p.y,s,s,color::Color::new(color.r,color.g,color.b,0.22));
-                shapes::draw_rectangle_lines(p.x,p.y,s,s,2.0,color);
+                shapes::draw_rectangle(
+                    p.x,
+                    p.y,
+                    s,
+                    s,
+                    color::Color::new(color.r, color.g, color.b, 0.22),
+                );
+                shapes::draw_rectangle_lines(p.x, p.y, s, s, 2.0, color);
                 continue;
             }
             Self::draw_building_icon(building.building_type(), p, s, color);
             if building.health.current < building.health.max {
-                let fraction = building.health.current.to_num::<f32>() / building.health.max.to_num::<f32>();
+                let fraction =
+                    building.health.current.to_num::<f32>() / building.health.max.to_num::<f32>();
                 shapes::draw_rectangle(p.x, p.y - 5.0, s, 3.0, color::DARKGRAY);
                 shapes::draw_rectangle(p.x, p.y - 5.0, s * fraction, 3.0, color::GREEN);
             }
@@ -143,7 +217,14 @@ impl Renderer {
 
         for (pos, prev, col, team, kind, rotation) in game
             .entities
-            .query::<(&Position, &PreviousPosition, &Collider, Option<&TeamMember>, Option<&super::UnitKind>, &super::Rotation)>()
+            .query::<(
+                &Position,
+                &PreviousPosition,
+                &Collider,
+                Option<&TeamMember>,
+                Option<&super::UnitKind>,
+                &super::Rotation,
+            )>()
             .iter()
         {
             let color = team
@@ -154,13 +235,26 @@ impl Renderer {
 
             let radius = col.radius.to_num::<f32>() * camera.zoom;
             match kind.copied().unwrap_or(super::UnitKind::Infantry) {
-                super::UnitKind::Cannon | super::UnitKind::Worker => shapes::draw_rectangle(p.x-radius, p.y-radius, radius*2.0, radius*2.0, color),
+                super::UnitKind::Cannon | super::UnitKind::Worker => shapes::draw_rectangle(
+                    p.x - radius,
+                    p.y - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                    color,
+                ),
                 super::UnitKind::Scout => shapes::draw_poly(p.x, p.y, 3, radius, 0.0, color),
                 super::UnitKind::Ranged => shapes::draw_poly(p.x, p.y, 4, radius, 0.0, color),
                 _ => draw_disc(circle, p, radius, color),
             }
             let heading = to_screen(rotation.forward) * radius;
-            shapes::draw_line(p.x,p.y,p.x+heading.x,p.y+heading.y,1.0, color::BLACK);
+            shapes::draw_line(
+                p.x,
+                p.y,
+                p.x + heading.x,
+                p.y + heading.y,
+                1.0,
+                color::BLACK,
+            );
         }
 
         for shot in game.projectiles() {

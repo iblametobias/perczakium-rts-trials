@@ -1,7 +1,10 @@
 //! Buildings occupy solid tiles, have health and execute paid tasks in order.
 
-use std::{collections::VecDeque, hash::{Hash, Hasher}};
 use hecs::Entity;
+use std::{
+    collections::VecDeque,
+    hash::{Hash, Hasher},
+};
 
 use crate::{
     map::{TILE_SIZE, Tile},
@@ -9,7 +12,9 @@ use crate::{
     sim_math::*,
 };
 
-use super::{Collider, Game, Health, Position, Team, TeamMember, Unit, UnitKind, Resources, Participant};
+use super::{
+    Collider, Game, Health, Participant, Position, Resources, Team, TeamMember, Unit, UnitKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BuildingTask(pub u8);
@@ -24,29 +29,56 @@ impl BuildingTask {
     pub const MakeScout: Self = Self(5);
     pub const MakeHeavy: Self = Self(6);
     pub const MakeRanged: Self = Self(7);
-    pub const ALL: [Self; 8] = [Self::MakeUnit, Self::MakeCannon, Self::MakeWorker, Self::UpgradeSpeed, Self::UnlockCannon, Self::MakeScout, Self::MakeHeavy, Self::MakeRanged];
-    pub fn from_code(code: u8) -> Option<Self> { super::stats().ability(Self(code)).map(|_| Self(code)) }
-    pub fn stats(self) -> &'static super::AbilityStats { super::stats().ability(self).expect("ability id") }
-    pub fn unit_kind(self) -> Option<UnitKind> { match &self.stats().action {
-        super::AbilityAction::Spawn(id) => Some(*id), _ => None,
-    } }
-    pub fn name(self) -> &'static str { match &self.stats().action {
-        super::AbilityAction::Spawn(id) | super::AbilityAction::Upgrade(id) => id.name(),
-        super::AbilityAction::Technology(t) if t == "speed" => "Speed",
-        super::AbilityAction::Technology(t) if t == "unlock_cannon" => "Unlock",
-        super::AbilityAction::Technology(t) => t,
-    } }
-    pub fn is_unit(self) -> bool { self.unit_kind().is_some() }
+    pub const ALL: [Self; 8] = [
+        Self::MakeUnit,
+        Self::MakeCannon,
+        Self::MakeWorker,
+        Self::UpgradeSpeed,
+        Self::UnlockCannon,
+        Self::MakeScout,
+        Self::MakeHeavy,
+        Self::MakeRanged,
+    ];
+    pub fn from_code(code: u8) -> Option<Self> {
+        super::stats().ability(Self(code)).map(|_| Self(code))
+    }
+    pub fn stats(self) -> &'static super::AbilityStats {
+        super::stats().ability(self).expect("ability id")
+    }
+    pub fn unit_kind(self) -> Option<UnitKind> {
+        match &self.stats().action {
+            super::AbilityAction::Spawn(id) => Some(*id),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match &self.stats().action {
+            super::AbilityAction::Spawn(id) | super::AbilityAction::Upgrade(id) => id.name(),
+            super::AbilityAction::Technology(t) if t == "speed" => "Speed",
+            super::AbilityAction::Technology(t) if t == "unlock_cannon" => "Unlock",
+            super::AbilityAction::Technology(t) => t,
+        }
+    }
+    pub fn is_unit(self) -> bool {
+        self.unit_kind().is_some()
+    }
     fn duration(self, kind: BuildingKind) -> u32 {
         // Explicit scenario overrides remain available for stress fixtures.
-        if self == Self::MakeUnit && let BuildingKind::Producer { build_ticks, .. } = kind { return build_ticks; }
+        if self == Self::MakeUnit
+            && let BuildingKind::Producer { build_ticks, .. } = kind
+        {
+            return build_ticks;
+        }
         self.stats().time
     }
     pub fn cost(self, base: u32) -> u32 {
-        if self == Self::MakeUnit { return base; }
+        if self == Self::MakeUnit {
+            return base;
+        }
         if self == Self::MakeCannon {
             let default = Self::MakeUnit.stats().cost.max(1);
-            return ((u64::from(self.stats().cost) * u64::from(base)) / u64::from(default)).min(u64::from(u32::MAX)) as u32;
+            return ((u64::from(self.stats().cost) * u64::from(base)) / u64::from(default))
+                .min(u64::from(u32::MAX)) as u32;
         }
         self.stats().cost
     }
@@ -72,7 +104,11 @@ impl BuildingType {
     pub fn kind(self, unit_cap: u32) -> BuildingKind {
         match self {
             Self::Warehouse => BuildingKind::Warehouse,
-            Self::Producer => BuildingKind::Producer { cost: BuildingTask::MakeUnit.stats().cost, build_ticks: BuildingTask::MakeUnit.stats().time, unit_cap },
+            Self::Producer => BuildingKind::Producer {
+                cost: BuildingTask::MakeUnit.stats().cost,
+                build_ticks: BuildingTask::MakeUnit.stats().time,
+                unit_cap,
+            },
             Self::Headquarters => BuildingKind::Headquarters,
             Self::Tower => BuildingKind::Tower,
         }
@@ -106,31 +142,59 @@ pub enum BuildingKind {
 
 /// Building identity and fixed configuration. Other data lives in components.
 #[derive(Debug, Clone, Copy)]
-pub struct Building { pub kind: BuildingKind }
+pub struct Building {
+    pub kind: BuildingKind,
+}
 
 #[derive(Debug, Clone, Copy)]
-pub struct Footprint { pub min: SimVec2, pub size: SimScalar }
+pub struct Footprint {
+    pub min: SimVec2,
+    pub size: SimScalar,
+}
 impl Footprint {
-    pub fn max(self) -> SimVec2 { self.min + SimVec2::splat(self.size) }
+    pub fn max(self) -> SimVec2 {
+        self.min + SimVec2::splat(self.size)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Construction(pub u32);
 
 #[derive(Debug, Default)]
-pub struct Production { pub tasks: VecDeque<BuildingTask>, pub timer: u32 }
+pub struct Production {
+    pub tasks: VecDeque<BuildingTask>,
+    pub timer: u32,
+}
 
 #[derive(Debug, Default)]
-pub struct RallyPoint { pub destination: Option<SimVec2>, pub order: Option<super::OrderId> }
+pub struct RallyPoint {
+    pub destination: Option<SimVec2>,
+    pub order: Option<super::OrderId>,
+}
 
 #[derive(Debug, Default)]
-pub struct Upgrades { pub speed: bool, pub cannon: bool, pub technologies: std::collections::BTreeSet<String> }
+pub struct Upgrades {
+    pub speed: bool,
+    pub cannon: bool,
+    pub technologies: std::collections::BTreeSet<String>,
+}
 impl Upgrades {
-    pub fn has(&self, name: &str) -> bool { self.technologies.contains(name) || match name { "speed" => self.speed, "unlock_cannon" => self.cannon, _ => false } }
+    pub fn has(&self, name: &str) -> bool {
+        self.technologies.contains(name)
+            || match name {
+                "speed" => self.speed,
+                "unlock_cannon" => self.cannon,
+                _ => false,
+            }
+    }
     fn complete(&mut self, name: &str) {
         self.technologies.insert(name.to_owned());
-        if name == "speed" { self.speed = true; }
-        if name == "unlock_cannon" { self.cannon = true; }
+        if name == "speed" {
+            self.speed = true;
+        }
+        if name == "unlock_cannon" {
+            self.cannon = true;
+        }
     }
 }
 
@@ -138,9 +202,16 @@ impl Upgrades {
 pub(super) struct TowerCooldown(pub(super) u32);
 
 impl Building {
-    pub fn tower_attack() -> super::Attack { BuildingType::Tower.stats().direct_attack.expect("tower attack") }
+    pub fn tower_attack() -> super::Attack {
+        BuildingType::Tower
+            .stats()
+            .direct_attack
+            .expect("tower attack")
+    }
 
-    pub fn size() -> SimScalar { BuildingType::Warehouse.footprint() }
+    pub fn size() -> SimScalar {
+        BuildingType::Warehouse.footprint()
+    }
     pub fn building_type(&self) -> BuildingType {
         match self.kind {
             BuildingKind::Headquarters => BuildingType::Headquarters,
@@ -162,7 +233,9 @@ pub(super) struct BuildingSite {
     pub(super) construction: u32,
 }
 impl BuildingSite {
-    pub(super) fn max(&self) -> SimVec2 { self.min + SimVec2::splat(self.size) }
+    pub(super) fn max(&self) -> SimVec2 {
+        self.min + SimVec2::splat(self.size)
+    }
 }
 
 pub(super) fn building_site(world: &hecs::World, id: Entity) -> Option<BuildingSite> {
@@ -170,7 +243,14 @@ pub(super) fn building_site(world: &hecs::World, id: Entity) -> Option<BuildingS
     let team = world.get::<&TeamMember>(id).ok()?.0;
     let footprint = *world.get::<&Footprint>(id).ok()?;
     let construction = world.get::<&Construction>(id).ok()?.0;
-    Some(BuildingSite { id, kind, team, min: footprint.min, size: footprint.size, construction })
+    Some(BuildingSite {
+        id,
+        kind,
+        team,
+        min: footprint.min,
+        size: footprint.size,
+        construction,
+    })
 }
 
 /// Owned snapshot for UI and state inspection. Never stored in the simulation.
@@ -191,21 +271,43 @@ pub struct BuildingInfo {
 }
 impl BuildingInfo {
     pub fn task_cost(&self, task: BuildingTask) -> u32 {
-        task.cost(match self.kind { BuildingKind::Producer { cost, .. } => cost, _ => BuildingTask::MakeUnit.stats().cost })
+        task.cost(match self.kind {
+            BuildingKind::Producer { cost, .. } => cost,
+            _ => BuildingTask::MakeUnit.stats().cost,
+        })
     }
     pub fn unit_cap(&self, default: u32) -> u32 {
-        match self.kind { BuildingKind::Producer { unit_cap, .. } => unit_cap, _ => default }
+        match self.kind {
+            BuildingKind::Producer { unit_cap, .. } => unit_cap,
+            _ => default,
+        }
     }
-    pub fn footprint(&self) -> SimScalar { self.size }
-    pub fn building_type(&self) -> BuildingType { Building { kind: self.kind }.building_type() }
-    pub fn max(&self) -> SimVec2 { self.min + SimVec2::splat(self.size) }
-
+    pub fn footprint(&self) -> SimScalar {
+        self.size
+    }
+    pub fn building_type(&self) -> BuildingType {
+        Building { kind: self.kind }.building_type()
+    }
+    pub fn max(&self) -> SimVec2 {
+        self.min + SimVec2::splat(self.size)
+    }
 }
 
 impl Game {
     pub(super) fn building_sites(&self) -> Vec<BuildingSite> {
-        let mut sites: Vec<_> = self.entities.query::<(Entity, &Building, &TeamMember, &Footprint, &Construction)>()
-            .iter().map(|(id, b, t, f, c)| BuildingSite { id, kind: b.kind, team: t.0, min: f.min, size: f.size, construction: c.0 }).collect();
+        let mut sites: Vec<_> = self
+            .entities
+            .query::<(Entity, &Building, &TeamMember, &Footprint, &Construction)>()
+            .iter()
+            .map(|(id, b, t, f, c)| BuildingSite {
+                id,
+                kind: b.kind,
+                team: t.0,
+                min: f.min,
+                size: f.size,
+                construction: c.0,
+            })
+            .collect();
         sites.sort_unstable_by_key(|b| b.id);
         sites
     }
@@ -220,35 +322,48 @@ impl Game {
                 BuildingKind::Headquarters => 2u8.hash(hash),
                 BuildingKind::Warehouse => 0u8.hash(hash),
                 BuildingKind::Tower => 3u8.hash(hash),
-                BuildingKind::Producer { cost, build_ticks, unit_cap } => (1u8, cost, build_ticks, unit_cap).hash(hash),
+                BuildingKind::Producer {
+                    cost,
+                    build_ticks,
+                    unit_cap,
+                } => (1u8, cost, build_ticks, unit_cap).hash(hash),
             }
             super::determinism::hash_vec2(b.min, hash);
             b.size.to_bits().hash(hash);
             b.construction.hash(hash);
             let health = self.entities.get::<&Health>(b.id).expect("building health");
             health.current.to_bits().hash(hash);
-            health.max.to_bits().hash(hash); health.armor.to_bits().hash(hash);
+            health.max.to_bits().hash(hash);
+            health.armor.to_bits().hash(hash);
             let production = self.entities.get::<&Production>(b.id).ok();
             production.is_some().hash(hash);
             if let Some(p) = production {
                 p.timer.hash(hash);
                 p.tasks.len().hash(hash);
-                for task in &p.tasks { task.hash(hash); }
+                for task in &p.tasks {
+                    task.hash(hash);
+                }
             }
-            if let Ok(cd) = self.entities.get::<&TowerCooldown>(b.id) { cd.0.hash(hash); }
+            if let Ok(cd) = self.entities.get::<&TowerCooldown>(b.id) {
+                cd.0.hash(hash);
+            }
             let rally = self.entities.get::<&RallyPoint>(b.id).ok();
             rally.is_some().hash(hash);
             if let Some(r) = rally {
                 r.order.hash(hash);
                 r.destination.is_some().hash(hash);
-                if let Some(p) = r.destination { super::determinism::hash_vec2(p, hash); }
+                if let Some(p) = r.destination {
+                    super::determinism::hash_vec2(p, hash);
+                }
             }
         }
     }
 
     /// Building snapshots in stable entity order.
     pub fn buildings(&self) -> impl ExactSizeIterator<Item = BuildingInfo> + '_ {
-        self.building_sites().into_iter().map(|b| self.building(b.id).expect("building components"))
+        self.building_sites()
+            .into_iter()
+            .map(|b| self.building(b.id).expect("building components"))
     }
 
     pub fn building(&self, id: Entity) -> Option<BuildingInfo> {
@@ -258,8 +373,16 @@ impl Game {
         let upgrades = self.entities.get::<&Upgrades>(b.team).ok();
         let rally = self.entities.get::<&RallyPoint>(id).ok();
         Some(BuildingInfo {
-            id, health, team: b.team, kind: b.kind, min: b.min, size: b.size, construction: b.construction,
-            tasks: production.as_ref().map_or_else(VecDeque::new, |p| p.tasks.clone()),
+            id,
+            health,
+            team: b.team,
+            kind: b.kind,
+            min: b.min,
+            size: b.size,
+            construction: b.construction,
+            tasks: production
+                .as_ref()
+                .map_or_else(VecDeque::new, |p| p.tasks.clone()),
             timer: production.as_ref().map_or(0, |p| p.timer),
             speed_upgrade: upgrades.as_ref().is_some_and(|u| u.speed),
             cannon_unlocked: upgrades.as_ref().is_some_and(|u| u.cannon),
@@ -268,8 +391,16 @@ impl Game {
     }
 
     pub fn building_at(&self, team: Entity, point: SimVec2) -> Option<Entity> {
-        self.building_sites().into_iter().find(|b| b.team == team && point.x >= b.min.x && point.y >= b.min.y
-            && point.x < b.max().x && point.y < b.max().y).map(|b| b.id)
+        self.building_sites()
+            .into_iter()
+            .find(|b| {
+                b.team == team
+                    && point.x >= b.min.x
+                    && point.y >= b.min.y
+                    && point.x < b.max().x
+                    && point.y < b.max().y
+            })
+            .map(|b| b.id)
     }
 
     /// Corner of the same tile-aligned footprint used by placement and preview.
@@ -283,7 +414,9 @@ impl Game {
 
     fn building_min_sized(&self, center: SimVec2, side: i32) -> SimVec2 {
         let half = SimVec2::splat(TILE_SIZE * SimScalar::strict_from_num(side) / s!(2));
-        self.map.tiles.tile_to_position(self.map.tiles.position_to_tile(center - half))
+        self.map
+            .tiles
+            .tile_to_position(self.map.tiles.position_to_tile(center - half))
     }
 
     /// Reject walls, partial edge tiles and any intersecting unit collider.
@@ -296,35 +429,73 @@ impl Game {
     }
 
     fn can_place_sized(&self, center: SimVec2, side: i32) -> bool {
-        if !center.in_world_range() { return false; }
+        if !center.in_world_range() {
+            return false;
+        }
         let min = self.building_min_sized(center, side);
         let max = min + SimVec2::splat(TILE_SIZE * SimScalar::strict_from_num(side));
-        if min.x < s!(0) || min.y < s!(0) || max.x > self.map_border.x || max.y > self.map_border.y {
+        if min.x < s!(0) || min.y < s!(0) || max.x > self.map_border.x || max.y > self.map_border.y
+        {
             return false;
         }
-        if self.economy_state.deposits.iter().any(|d| d.remaining != 0 && (d.position == d.position.clamp(min,max) || d.access.is_some_and(|p| p==p.clamp(min,max)))) { return false; }
+        if self.economy_state.deposits.iter().any(|d| {
+            d.remaining != 0
+                && (d.position == d.position.clamp(min, max)
+                    || d.access.is_some_and(|p| p == p.clamp(min, max)))
+        }) {
+            return false;
+        }
         let first = self.map.tiles.position_to_tile(min);
-        if !(0..side).all(|y| (0..side).all(|x| self.map.tiles.get(first + ivec2(x, y)) == Some(&Tile::Open))) {
+        if !(0..side).all(|y| {
+            (0..side).all(|x| self.map.tiles.get(first + ivec2(x, y)) == Some(&Tile::Open))
+        }) {
             return false;
         }
-        self.entities.query::<(&Position, &Collider)>().iter().all(|(pos, col)| {
-            let nearest = pos.0.clamp(min, max);
-            let d = pos.0 - nearest;
-            d.x.abs() >= col.radius || d.y.abs() >= col.radius
-                || d.length_squared() >= col.radius * col.radius
-        })
+        self.entities
+            .query::<(&Position, &Collider)>()
+            .iter()
+            .all(|(pos, col)| {
+                let nearest = pos.0.clamp(min, max);
+                let d = pos.0 - nearest;
+                d.x.abs() >= col.radius
+                    || d.y.abs() >= col.radius
+                    || d.length_squared() >= col.radius * col.radius
+            })
     }
 
     pub fn building_available(&self, team: Entity, kind: BuildingType) -> bool {
-        if self.entities.get::<&Team>(team).is_err() || self.is_eliminated(team) || self.resources(team) < kind.cost() { return false; }
-        kind != BuildingType::Headquarters || !self.entities.query::<(&TeamMember, &Building)>().iter()
-            .any(|(t, b)| t.0 == team && matches!(b.kind, BuildingKind::Headquarters))
+        if self.entities.get::<&Team>(team).is_err()
+            || self.is_eliminated(team)
+            || self.resources(team) < kind.cost()
+        {
+            return false;
+        }
+        kind != BuildingType::Headquarters
+            || !self
+                .entities
+                .query::<(&TeamMember, &Building)>()
+                .iter()
+                .any(|(t, b)| t.0 == team && matches!(b.kind, BuildingKind::Headquarters))
     }
 
-    pub fn buy_building(&mut self, team: hecs::Entity, center: SimVec2, kind: BuildingType) -> bool {
-        if !self.building_available(team, kind) { return false; }
+    pub fn buy_building(
+        &mut self,
+        team: hecs::Entity,
+        center: SimVec2,
+        kind: BuildingType,
+    ) -> bool {
+        if !self.building_available(team, kind) {
+            return false;
+        }
         let construction = kind.stats().building.as_ref().unwrap().time;
-        if !self.place_building_with_construction(team, center, kind.kind(self.building_unit_cap), construction) { return false; }
+        if !self.place_building_with_construction(
+            team,
+            center,
+            kind.kind(self.building_unit_cap),
+            construction,
+        ) {
+            return false;
+        }
         self.entities.get::<&mut Resources>(team).unwrap().0 -= kind.cost();
         true
     }
@@ -339,18 +510,29 @@ impl Game {
         self.place_building_with_construction(team, center, kind, 0)
     }
 
-    fn place_building_with_construction(&mut self, team: hecs::Entity, center: SimVec2, kind: BuildingKind, construction: u32) -> bool {
+    fn place_building_with_construction(
+        &mut self,
+        team: hecs::Entity,
+        center: SimVec2,
+        kind: BuildingKind,
+        construction: u32,
+    ) -> bool {
         let stats = Building { kind }.building_type().stats();
         let side = stats.building.as_ref().unwrap().footprint;
         if self.entities.get::<&Team>(team).is_err() || !self.can_place_sized(center, side) {
             return false;
         }
-        let first = self.map.tiles.position_to_tile(self.building_min_sized(center, side));
-        let tiles = || {
-            (0..side)
-                .flat_map(move |y| (0..side).map(move |x| first + ivec2(x, y)))
-        };
-        let mut builder = stats.building_builder(kind, team, self.map.tiles.tile_to_position(first), construction);
+        let first = self
+            .map
+            .tiles
+            .position_to_tile(self.building_min_sized(center, side));
+        let tiles = || (0..side).flat_map(move |y| (0..side).map(move |x| first + ivec2(x, y)));
+        let mut builder = stats.building_builder(
+            kind,
+            team,
+            self.map.tiles.tile_to_position(first),
+            construction,
+        );
         let entity = self.entities.spawn(builder.build());
         for tile in tiles() {
             let i = self.map.tiles.tile_to_index(tile).expect("open tile");
@@ -358,24 +540,38 @@ impl Game {
             self.navigation.building_tiles.insert(i, entity);
         }
         self.navigation.map_dirty = true;
-        if matches!(kind, BuildingKind::Headquarters) { self.entities.insert_one(team, Participant).unwrap(); }
+        if matches!(kind, BuildingKind::Headquarters) {
+            self.entities.insert_one(team, Participant).unwrap();
+        }
         true
     }
 
     pub(super) fn is_built_on(&self, position: SimVec2) -> bool {
-        self.map.tiles.position_to_index(position).is_some_and(|i| self.navigation.building_tiles.contains_key(&i))
+        self.map
+            .tiles
+            .position_to_index(position)
+            .is_some_and(|i| self.navigation.building_tiles.contains_key(&i))
     }
 
     pub(super) fn damage_building(&mut self, id: Entity, damage: SimScalar) {
-        if !self.entities.satisfies::<&Building>(id) { return; }
-        let health = self.entities.query_one_mut::<&mut Health>(id).expect("building health");
+        if !self.entities.satisfies::<&Building>(id) {
+            return;
+        }
+        let health = self
+            .entities
+            .query_one_mut::<&mut Health>(id)
+            .expect("building health");
         health.apply_damage(damage);
-        if health.current > s!(0) { return; }
+        if health.current > s!(0) {
+            return;
+        }
         self.remove_building(id);
     }
 
     fn remove_building(&mut self, entity: Entity) {
-        let Some(b) = building_site(&self.entities, entity) else { return };
+        let Some(b) = building_site(&self.entities, entity) else {
+            return;
+        };
         let (kind, team, min, size) = (b.kind, b.team, b.min, b.size);
         self.entities.despawn(entity).expect("building entity");
         if matches!(kind, BuildingKind::Headquarters) {
@@ -385,7 +581,11 @@ impl Game {
         let first = self.map.tiles.position_to_tile(min);
         for y in 0..side {
             for x in 0..side {
-                let i = self.map.tiles.tile_to_index(first + ivec2(x, y)).expect("building tile");
+                let i = self
+                    .map
+                    .tiles
+                    .tile_to_index(first + ivec2(x, y))
+                    .expect("building tile");
                 self.navigation.building_tiles.remove(&i);
                 self.map.tiles[i] = Tile::Open;
             }
@@ -402,12 +602,23 @@ impl Game {
     }
 
     pub fn set_rally(&mut self, team: hecs::Entity, ids: &[Entity], destination: SimVec2) {
-        if !destination.in_world_range() || self.is_eliminated(team) { return; }
+        if !destination.in_world_range() || self.is_eliminated(team) {
+            return;
+        }
         let destination = destination.clamp(SimVec2::ZERO, self.map_border);
         for &id in ids {
-            if !self.entities.satisfies::<&Building>(id) || !self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 == team) { continue; }
+            if !self.entities.satisfies::<&Building>(id)
+                || !self
+                    .entities
+                    .get::<&TeamMember>(id)
+                    .is_ok_and(|t| t.0 == team)
+            {
+                continue;
+            }
             if let Ok(rally) = self.entities.query_one_mut::<&mut RallyPoint>(id) {
-                if rally.destination != Some(destination) { rally.order = None; }
+                if rally.destination != Some(destination) {
+                    rally.order = None;
+                }
                 rally.destination = Some(destination);
             }
         }
@@ -419,22 +630,43 @@ impl Game {
 
     fn ability_source(&self, id: Entity) -> Option<UnitKind> {
         if let Some(b) = building_site(&self.entities, id) {
-            if b.construction != 0 { return None; }
+            if b.construction != 0 {
+                return None;
+            }
             return Some(Building { kind: b.kind }.building_type().stats().id);
         }
         self.entities.get::<&UnitKind>(id).ok().map(|k| *k)
     }
 
     fn task_context(&self, id: Entity) -> BuildingKind {
-        self.entities.get::<&Building>(id).map_or(BuildingKind::Warehouse, |b| b.kind)
+        self.entities
+            .get::<&Building>(id)
+            .map_or(BuildingKind::Warehouse, |b| b.kind)
     }
 
     fn ability_unlocked(&self, team: Entity, id: Entity, ability: &super::AbilityStats) -> bool {
-        if !self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 == team)
-            || self.is_eliminated(team) || !self.entities.satisfies::<&Production>(id) { return false; }
-        let Ok(upgrades) = self.entities.get::<&Upgrades>(team) else { return false };
-        if self.entities.get::<&Production>(id).is_ok_and(|p| p.tasks.iter().any(|t| matches!(&t.stats().action, super::AbilityAction::Upgrade(_)))) { return false; }
-        if !ability.requires.iter().all(|r| upgrades.has(r)) { return false; }
+        if !self
+            .entities
+            .get::<&TeamMember>(id)
+            .is_ok_and(|t| t.0 == team)
+            || self.is_eliminated(team)
+            || !self.entities.satisfies::<&Production>(id)
+        {
+            return false;
+        }
+        let Ok(upgrades) = self.entities.get::<&Upgrades>(team) else {
+            return false;
+        };
+        if self.entities.get::<&Production>(id).is_ok_and(|p| {
+            p.tasks
+                .iter()
+                .any(|t| matches!(&t.stats().action, super::AbilityAction::Upgrade(_)))
+        }) {
+            return false;
+        }
+        if !ability.requires.iter().all(|r| upgrades.has(r)) {
+            return false;
+        }
         match &ability.action {
             super::AbilityAction::Technology(t) => !upgrades.has(t) &&
                 !self.entities.query::<(&TeamMember, &Production)>().iter().any(|(m,p)| m.0 == team &&
@@ -446,112 +678,225 @@ impl Game {
 
     /// One eligible action per slot, highest priority first, ties by stable ID.
     pub fn available_abilities(&self, team: Entity, id: Entity) -> Vec<BuildingTask> {
-        let Some(source) = self.ability_source(id) else { return Vec::new() };
-        source.stats().visible_abilities(|a| self.ability_unlocked(team,id,a))
+        let Some(source) = self.ability_source(id) else {
+            return Vec::new();
+        };
+        source
+            .stats()
+            .visible_abilities(|a| self.ability_unlocked(team, id, a))
     }
 
     pub fn building_task_available(&self, team: Entity, id: Entity, task: BuildingTask) -> bool {
-        self.available_abilities(team,id).contains(&task)
+        self.available_abilities(team, id).contains(&task)
     }
 
     pub fn task_ore_cost(&self, task: BuildingTask) -> u32 {
-        if matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon") && self.economy_state.initial_ore>0 { return (self.economy_state.initial_ore / 20).max(1); }
+        if matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon")
+            && self.economy_state.initial_ore > 0
+        {
+            return (self.economy_state.initial_ore / 20).max(1);
+        }
         task.stats().ore_cost
     }
 
     pub fn can_queue_task(&self, team: Entity, id: Entity, task: BuildingTask) -> bool {
-        if !self.building_task_available(team, id, task) { return false; }
+        if !self.building_task_available(team, id, task) {
+            return false;
+        }
         let (base, cap) = match self.task_context(id) {
             BuildingKind::Producer { cost, unit_cap, .. } => (cost, unit_cap),
             _ => (BuildingTask::MakeUnit.stats().cost, self.building_unit_cap),
         };
-        self.resources(team) >= task.cost(base) && self.ore(team) >= self.task_ore_cost(task)
+        self.resources(team) >= task.cost(base)
+            && self.ore(team) >= self.task_ore_cost(task)
             && (!task.is_unit() || self.committed_units(team) < cap as usize)
     }
 
-    pub fn queue_building_tasks(&mut self, team: hecs::Entity, ids: &[Entity], task: BuildingTask, count: u8) -> u8 {
+    pub fn queue_building_tasks(
+        &mut self,
+        team: hecs::Entity,
+        ids: &[Entity],
+        task: BuildingTask,
+        count: u8,
+    ) -> u8 {
         let mut added = 0;
         for _ in 0..count.min(10) {
-            let Some(id) = ids.iter().copied()
+            let Some(id) = ids
+                .iter()
+                .copied()
                 .filter(|&id| self.can_queue_task(team, id, task))
                 .min_by_key(|&id| {
                     let p = self.entities.get::<&Production>(id).unwrap();
                     (p.tasks.len(), p.timer, id)
-                }) else { break };
+                })
+            else {
+                break;
+            };
             let kind = self.task_context(id);
-            let base = match kind { BuildingKind::Producer { cost, .. } => cost, _ => BuildingTask::MakeUnit.stats().cost };
-            let ore=self.task_ore_cost(task);
-            { let mut r=self.entities.get::<&mut Resources>(team).unwrap(); r.0-=task.cost(base); r.1-=ore; }
-            let p = self.entities.query_one_mut::<&mut Production>(id).expect("production");
-            if p.tasks.is_empty() { p.timer = task.duration(kind); }
+            let base = match kind {
+                BuildingKind::Producer { cost, .. } => cost,
+                _ => BuildingTask::MakeUnit.stats().cost,
+            };
+            let ore = self.task_ore_cost(task);
+            {
+                let mut r = self.entities.get::<&mut Resources>(team).unwrap();
+                r.0 -= task.cost(base);
+                r.1 -= ore;
+            }
+            let p = self
+                .entities
+                .query_one_mut::<&mut Production>(id)
+                .expect("production");
+            if p.tasks.is_empty() {
+                p.timer = task.duration(kind);
+            }
             p.tasks.push_back(task);
             added += 1;
         }
         added
     }
 
-    pub fn queue_building_task(&mut self, team: hecs::Entity, id: Entity, task: BuildingTask) -> bool {
+    pub fn queue_building_task(
+        &mut self,
+        team: hecs::Entity,
+        id: Entity,
+        task: BuildingTask,
+    ) -> bool {
         self.queue_building_tasks(team, &[id], task, 1) == 1
     }
 
     /// Cancel from the tail, including an active task if it is the last one.
     /// Refund the reserved price in full; previously completed work is lost.
     pub fn cancel_building_tasks(&mut self, team: Entity, ids: &[Entity], count: u8) {
-        if self.is_eliminated(team) { return; }
+        if self.is_eliminated(team) {
+            return;
+        }
         let mut ids = ids.to_vec();
-        ids.sort_unstable(); ids.dedup();
+        ids.sort_unstable();
+        ids.dedup();
         for id in ids {
-            if !self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 == team) { continue; }
-            let kind = self.task_context(id);
-            let initial_ore=self.economy_state.initial_ore;
-            let Ok(p) = self.entities.query_one_mut::<&mut Production>(id) else { continue };
-            let base = match kind { BuildingKind::Producer { cost, .. } => cost, _ => BuildingTask::MakeUnit.stats().cost };
-            let mut refund = 0u32;
-            let mut ore_refund=0u32;
-            for _ in 0..count.min(10) {
-                let Some(task) = p.tasks.pop_back() else { break };
-                refund = refund.saturating_add(task.cost(base));
-                let ore=if initial_ore>0 && matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon") { (initial_ore/20).max(1) } else { task.stats().ore_cost };
-                ore_refund=ore_refund.saturating_add(ore);
+            if !self
+                .entities
+                .get::<&TeamMember>(id)
+                .is_ok_and(|t| t.0 == team)
+            {
+                continue;
             }
-            if p.tasks.is_empty() { p.timer = 0; }
+            let kind = self.task_context(id);
+            let initial_ore = self.economy_state.initial_ore;
+            let Ok(p) = self.entities.query_one_mut::<&mut Production>(id) else {
+                continue;
+            };
+            let base = match kind {
+                BuildingKind::Producer { cost, .. } => cost,
+                _ => BuildingTask::MakeUnit.stats().cost,
+            };
+            let mut refund = 0u32;
+            let mut ore_refund = 0u32;
+            for _ in 0..count.min(10) {
+                let Some(task) = p.tasks.pop_back() else {
+                    break;
+                };
+                refund = refund.saturating_add(task.cost(base));
+                let ore = if initial_ore > 0
+                    && matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon")
+                {
+                    (initial_ore / 20).max(1)
+                } else {
+                    task.stats().ore_cost
+                };
+                ore_refund = ore_refund.saturating_add(ore);
+            }
+            if p.tasks.is_empty() {
+                p.timer = 0;
+            }
             let mut resources = self.entities.get::<&mut Resources>(team).unwrap();
-            resources.0 = resources.0.saturating_add(refund); resources.1=resources.1.saturating_add(ore_refund);
+            resources.0 = resources.0.saturating_add(refund);
+            resources.1 = resources.1.saturating_add(ore_refund);
         }
     }
 
     pub(super) fn update_buildings(&mut self) {
-        let mut entities: Vec<_> = self.entities.query::<(Entity, &Production)>().iter().map(|(id, _)| id).collect();
+        let mut entities: Vec<_> = self
+            .entities
+            .query::<(Entity, &Production)>()
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
         entities.sort_unstable();
         for entity in entities {
-            let Some(source) = self.ability_source(entity) else { continue };
-            let Ok(member) = self.entities.get::<&TeamMember>(entity) else { continue };
+            let Some(source) = self.ability_source(entity) else {
+                continue;
+            };
+            let Ok(member) = self.entities.get::<&TeamMember>(entity) else {
+                continue;
+            };
             let team = member.0;
             drop(member);
-            if self.is_eliminated(team) { continue; }
+            if self.is_eliminated(team) {
+                continue;
+            }
             let context = self.task_context(entity);
-            let p = self.entities.query_one_mut::<&mut Production>(entity).expect("production");
+            let p = self
+                .entities
+                .query_one_mut::<&mut Production>(entity)
+                .expect("production");
             p.timer = p.timer.saturating_sub(1);
-            let Some(&task) = p.tasks.front() else { continue };
-            if p.timer != 0 { continue; }
-            let (min, size) = if let Some(b) = building_site(&self.entities,entity) { (b.min,b.size) }
-                else { let pos = self.entities.get::<&Position>(entity).unwrap().0;
-                    let r = source.radius(); (pos - SimVec2::splat(r), r * s!(2)) };
-            let (rally, rally_order) = self.entities.get::<&RallyPoint>(entity).map_or((None, None), |r| (r.destination, r.order));
+            let Some(&task) = p.tasks.front() else {
+                continue;
+            };
+            if p.timer != 0 {
+                continue;
+            }
+            let (min, size) = if let Some(b) = building_site(&self.entities, entity) {
+                (b.min, b.size)
+            } else {
+                let pos = self.entities.get::<&Position>(entity).unwrap().0;
+                let r = source.radius();
+                (pos - SimVec2::splat(r), r * s!(2))
+            };
+            let (rally, rally_order) = self
+                .entities
+                .get::<&RallyPoint>(entity)
+                .map_or((None, None), |r| (r.destination, r.order));
             let upgraded = self.entities.get::<&Upgrades>(team).is_ok_and(|u| u.speed);
             if let Some(kind) = task.unit_kind() {
-                let Some(spot) = self.spawn_spot(min, size, kind.radius()) else { continue };
+                let Some(spot) = self.spawn_spot(min, size, kind.radius()) else {
+                    continue;
+                };
                 let unit = self.spawn_typed_unit(spot, TeamMember(team), kind);
                 if upgraded {
-                    self.entities.get::<&mut super::Thrust>(unit).unwrap().0 *= kind.stats().movement.as_ref().unwrap().speed_research_multiplier;
+                    self.entities.get::<&mut super::Thrust>(unit).unwrap().0 *= kind
+                        .stats()
+                        .movement
+                        .as_ref()
+                        .unwrap()
+                        .speed_research_multiplier;
                 }
-                if !kind.stats().movement.as_ref().unwrap().worker && let Some(destination) = rally {
-                    let shared = self.entities.query::<(Entity, &TeamMember, &RallyPoint)>().iter()
+                if !kind.stats().movement.as_ref().unwrap().worker
+                    && let Some(destination) = rally
+                {
+                    let shared = self
+                        .entities
+                        .query::<(Entity, &TeamMember, &RallyPoint)>()
+                        .iter()
                         .filter(|(_, t, r)| t.0 == team && r.destination == Some(destination))
-                        .filter_map(|(id, _, r)| r.order.filter(|o| self.navigation.orders.contains_key(o)).map(|o| (id, o)))
-                        .min_by_key(|(id, _)| *id).map(|(_, order)| order);
-                    let order = if let Some(id) = rally_order.filter(|id| self.navigation.orders.contains_key(id)).or(shared) {
-                        self.entities.query_one_mut::<&mut super::Tasks>(unit).unwrap().queue.push_back(id);
+                        .filter_map(|(id, _, r)| {
+                            r.order
+                                .filter(|o| self.navigation.orders.contains_key(o))
+                                .map(|o| (id, o))
+                        })
+                        .min_by_key(|(id, _)| *id)
+                        .map(|(_, order)| order);
+                    let order = if let Some(id) = rally_order
+                        .filter(|id| self.navigation.orders.contains_key(id))
+                        .or(shared)
+                    {
+                        self.entities
+                            .query_one_mut::<&mut super::Tasks>(unit)
+                            .unwrap()
+                            .queue
+                            .push_back(id);
                         self.form_up(id);
                         id
                     } else {
@@ -559,25 +904,47 @@ impl Game {
                         self.order([unit], destination, false);
                         id
                     };
-                    self.entities.query_one_mut::<&mut RallyPoint>(entity).unwrap().order = Some(order);
+                    self.entities
+                        .query_one_mut::<&mut RallyPoint>(entity)
+                        .unwrap()
+                        .order = Some(order);
                 }
             } else if let super::AbilityAction::Technology(name) = &task.stats().action {
-                self.entities.query_one_mut::<&mut Upgrades>(team).unwrap().complete(name);
+                self.entities
+                    .query_one_mut::<&mut Upgrades>(team)
+                    .unwrap()
+                    .complete(name);
             } else if let super::AbilityAction::Upgrade(target) = &task.stats().action {
-                if !self.transform_unit(entity, *target) { continue; }
+                if !self.transform_unit(entity, *target) {
+                    continue;
+                }
                 // The old production queue belongs to the old definition.
                 continue;
             }
-            let p = self.entities.query_one_mut::<&mut Production>(entity).expect("production");
+            let p = self
+                .entities
+                .query_one_mut::<&mut Production>(entity)
+                .expect("production");
             p.tasks.pop_front();
             p.timer = p.tasks.front().map_or(0, |t| t.duration(context));
         }
     }
 
     fn committed_units(&self, team: Entity) -> usize {
-        let alive = self.entities.query::<(&Unit, &TeamMember)>().iter().filter(|(_, member)| member.0 == team).count();
-        alive + self.entities.query::<(&TeamMember, &Production)>().iter()
-            .filter(|(t, _)| t.0 == team).map(|(_, p)| p.tasks.iter().filter(|t| t.is_unit()).count()).sum::<usize>()
+        let alive = self
+            .entities
+            .query::<(&Unit, &TeamMember)>()
+            .iter()
+            .filter(|(_, member)| member.0 == team)
+            .count();
+        alive
+            + self
+                .entities
+                .query::<(&TeamMember, &Production)>()
+                .iter()
+                .filter(|(t, _)| t.0 == team)
+                .map(|(_, p)| p.tasks.iter().filter(|t| t.is_unit()).count())
+                .sum::<usize>()
     }
 
     /// The first free spot around the footprint at `min`, closest ring first
@@ -610,7 +977,9 @@ impl Game {
                 .find(|&p| {
                     p == p.clamp(r, self.map_border - r)
                         && self.map.collide(p, radius) == p
-                        && near.iter().all(|&(q, other)| p.distance_squared(q) >= (radius + other) * (radius + other))
+                        && near.iter().all(|&(q, other)| {
+                            p.distance_squared(q) >= (radius + other) * (radius + other)
+                        })
                 })
         })
     }
@@ -633,10 +1002,10 @@ mod tests {
 
     #[test]
     fn task_availability_is_contextual_not_affordability() {
-        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         let enemy = game.spawn_team();
-        assert!(game.place_building(team, SimVec2::from_ints(64,64), PRODUCER));
+        assert!(game.place_building(team, SimVec2::from_ints(64, 64), PRODUCER));
         let id = game.buildings().next().unwrap().id;
         assert!(game.building_task_available(team, id, BuildingTask::MakeUnit));
         assert!(!game.can_queue_task(team, id, BuildingTask::MakeUnit));
@@ -644,17 +1013,26 @@ mod tests {
         assert!(!game.building_task_available(team, id, BuildingTask::MakeWorker));
         assert!(!game.building_task_available(team, id, BuildingTask::MakeCannon));
         game.set_starting_resources(team, 1000);
-        game.set_starting_ore(team,1000);
+        game.set_starting_ore(team, 1000);
         assert!(game.queue_building_task(team, id, BuildingTask::UnlockCannon));
         assert!(!game.building_task_available(team, id, BuildingTask::UnlockCannon));
         game.cancel_building_tasks(team, &[id], 1);
         assert!(game.building_task_available(team, id, BuildingTask::UnlockCannon));
         assert!(game.queue_building_task(team, id, BuildingTask::UnlockCannon));
-        for _ in 0..400 { game.update_buildings(); }
+        for _ in 0..400 {
+            game.update_buildings();
+        }
         assert!(!game.building_task_available(team, id, BuildingTask::UnlockCannon));
         assert!(game.building_task_available(team, id, BuildingTask::MakeCannon));
-        game.entities.query_one_mut::<&mut Construction>(id).unwrap().0 = 1;
-        assert!(BuildingTask::ALL.into_iter().all(|task| !game.building_task_available(team, id, task)));
+        game.entities
+            .query_one_mut::<&mut Construction>(id)
+            .unwrap()
+            .0 = 1;
+        assert!(
+            BuildingTask::ALL
+                .into_iter()
+                .all(|task| !game.building_task_available(team, id, task))
+        );
     }
 
     #[test]
@@ -668,12 +1046,18 @@ mod tests {
         assert_eq!(game.entities.query::<&Building>().iter().count(), 1);
         assert!(!game.entities.satisfies::<&Unit>(entity));
 
-        game.entities.query_one_mut::<&mut Construction>(entity).unwrap().0 = 7;
+        game.entities
+            .query_one_mut::<&mut Construction>(entity)
+            .unwrap()
+            .0 = 7;
         assert_eq!(game.building(id).unwrap().construction, 7);
         let before = game.state_hash();
         game.damage_building(id, s!(10));
         assert_ne!(before, game.state_hash());
-        assert_eq!(game.entities.get::<&Health>(entity).unwrap().current, s!(291));
+        assert_eq!(
+            game.entities.get::<&Health>(entity).unwrap().current,
+            s!(291)
+        );
 
         game.delete_buildings(team, &[id]);
         assert!(!game.entities.contains(entity));
@@ -692,16 +1076,28 @@ mod tests {
         game.set_starting_resources(team, 200);
         assert!(game.place_building(team, SimVec2::from_ints(64, 64), WAREHOUSE));
         assert!(game.place_building(team, SimVec2::from_ints(128, 64), PRODUCER));
-        assert!(game.place_building(team, SimVec2::from_ints(224, 64), BuildingKind::Headquarters));
+        assert!(game.place_building(
+            team,
+            SimVec2::from_ints(224, 64),
+            BuildingKind::Headquarters
+        ));
         let warehouse = game.building_at(team, SimVec2::from_ints(64, 64)).unwrap();
         let producer = game.building_at(team, SimVec2::from_ints(128, 64)).unwrap();
         let hq = game.building_at(team, SimVec2::from_ints(224, 64)).unwrap();
 
-        assert!(game.entities.satisfies::<(&Building, &Health, &TeamMember, &Footprint, &Construction)>(warehouse));
+        assert!(
+            game.entities
+                .satisfies::<(&Building, &Health, &TeamMember, &Footprint, &Construction)>(
+                    warehouse
+                )
+        );
         assert!(!game.entities.satisfies::<&Production>(warehouse));
         assert!(!game.entities.satisfies::<&RallyPoint>(warehouse));
         assert!(!game.entities.satisfies::<&Upgrades>(warehouse));
-        assert!(game.entities.satisfies::<(&Production, &RallyPoint)>(producer));
+        assert!(
+            game.entities
+                .satisfies::<(&Production, &RallyPoint)>(producer)
+        );
         assert!(!game.entities.satisfies::<&Upgrades>(producer));
         assert!(game.entities.satisfies::<&Upgrades>(team));
         assert!(game.entities.satisfies::<&Production>(hq));
@@ -762,7 +1158,13 @@ mod tests {
             }
             hashes
         }
-        let on = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(run);
+        let on = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(run)
+        };
         assert_eq!(on(1), on(4));
     }
 
@@ -771,47 +1173,75 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         let other = game.spawn_team();
-        let producer = BuildingKind::Producer { cost: 10, build_ticks: 3, unit_cap: 9 };
+        let producer = BuildingKind::Producer {
+            cost: 10,
+            build_ticks: 3,
+            unit_cap: 9,
+        };
         for (owner, x) in [(team, 64), (team, 128), (other, 192)] {
             assert!(game.place_building(owner, SimVec2::from_ints(x, 64), producer));
         }
         let [a, b, foreign] = std::array::from_fn(|i| game.buildings().nth(i).unwrap().id);
         game.set_starting_resources(team, 75);
-        assert_eq!(game.queue_building_tasks(team, &[foreign, b, a, b, Entity::DANGLING], BuildingTask::MakeUnit, 10), 7);
+        assert_eq!(
+            game.queue_building_tasks(
+                team,
+                &[foreign, b, a, b, Entity::DANGLING],
+                BuildingTask::MakeUnit,
+                10
+            ),
+            7
+        );
         assert_eq!(game.building(a).unwrap().tasks.len(), 4);
         assert_eq!(game.building(b).unwrap().tasks.len(), 3);
         assert_eq!(game.building(foreign).unwrap().tasks.len(), 0);
         assert_eq!(game.resources(team), 5);
         game.set_starting_resources(team, 100);
-        assert_eq!(game.queue_building_tasks(team, &[b, a], BuildingTask::MakeUnit, 10), 2);
+        assert_eq!(
+            game.queue_building_tasks(team, &[b, a], BuildingTask::MakeUnit, 10),
+            2
+        );
         assert_eq!(game.building(a).unwrap().tasks.len(), 5);
         assert_eq!(game.building(b).unwrap().tasks.len(), 4);
         assert_eq!(game.resources(team), 80);
-        assert_eq!(game.queue_building_tasks(team, &[a,b], BuildingTask::MakeUnit, 10), 0);
+        assert_eq!(
+            game.queue_building_tasks(team, &[a, b], BuildingTask::MakeUnit, 10),
+            0
+        );
     }
 
     #[test]
     fn warehouse_has_no_passive_income() {
-        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
-        assert!(game.place_building(team,SimVec2::from_ints(64,64),WAREHOUSE));
-        for _ in 0..50 { game.update(); }
-        assert_eq!(game.resources(team),0);
+        assert!(game.place_building(team, SimVec2::from_ints(64, 64), WAREHOUSE));
+        for _ in 0..50 {
+            game.update();
+        }
+        assert_eq!(game.resources(team), 0);
     }
 
     #[test]
     fn simultaneous_blueprints_charge_only_valid_placement() {
-        let mut game = Game::new(SimVec2::from_ints(320,320));
-        let a = game.spawn_team(); let b = game.spawn_team();
-        game.set_starting_resources(a,250); game.set_starting_resources(b,250);
-        let point = SimVec2::from_ints(64,64);
-        for team in [a,b] {
-            game.queue_next_command(super::super::Command::PlaceBuilding { team, center:point, kind:BuildingType::Warehouse }).unwrap();
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let a = game.spawn_team();
+        let b = game.spawn_team();
+        game.set_starting_resources(a, 250);
+        game.set_starting_resources(b, 250);
+        let point = SimVec2::from_ints(64, 64);
+        for team in [a, b] {
+            game.queue_next_command(super::super::Command::PlaceBuilding {
+                team,
+                center: point,
+                kind: BuildingType::Warehouse,
+            })
+            .unwrap();
         }
         game.update();
-        assert_eq!(game.buildings().len(),1);
-        assert_eq!(game.buildings().next().unwrap().construction,100);
-        assert_eq!(game.resources(a),170); assert_eq!(game.resources(b),250);
+        assert_eq!(game.buildings().len(), 1);
+        assert_eq!(game.buildings().next().unwrap().construction, 100);
+        assert_eq!(game.resources(a), 170);
+        assert_eq!(game.resources(b), 250);
     }
 
     #[test]
@@ -821,7 +1251,10 @@ mod tests {
         let other = game.spawn_team();
         let center = SimVec2::from_ints(64, 64);
         assert!(game.can_place_building(center));
-        assert_eq!(game.building_min(SimVec2::from_ints(67, 69)), SimVec2::from_ints(48, 48));
+        assert_eq!(
+            game.building_min(SimVec2::from_ints(67, 69)),
+            SimVec2::from_ints(48, 48)
+        );
         assert!(!game.can_place_building(SimVec2::from_ints(4, 4)));
         assert!(!game.can_place_building(SimVec2::from_ints(312, 312)));
         game.set_tile(center, Tile::Wall);
@@ -844,7 +1277,9 @@ mod tests {
         game.set_starting_resources(team, 140);
         assert!(game.buy_building(team, center, BuildingType::Producer));
         let id = game.buildings().next().unwrap().id;
-        for _ in 0..50 { game.update(); }
+        for _ in 0..50 {
+            game.update();
+        }
         assert_eq!(units(&game), 0);
         assert_eq!(game.resources(team), 20);
         assert!(!game.queue_building_task(team, id, BuildingTask::MakeUnit));
@@ -855,7 +1290,9 @@ mod tests {
         assert!(game.place_building(team, center, PRODUCER));
         assert_ne!(game.buildings().next().unwrap().id, id);
         assert!(!game.queue_building_task(team, id, BuildingTask::MakeUnit));
-        for _ in 0..50 { game.update(); }
+        for _ in 0..50 {
+            game.update();
+        }
         assert_eq!(units(&game), 0);
     }
 
@@ -877,14 +1314,21 @@ mod gameplay3_tests {
 
     #[test]
     fn headquarters_footprint_deletion_and_victory() {
-        let mut game = Game::new(SimVec2::from_ints(320,320));
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
         let a = game.spawn_team();
         let b = game.spawn_team();
-        for (team, x) in [(a,64),(b,256)] {
-            assert!(game.place_building(team, SimVec2::from_ints(x,64), BuildingKind::Headquarters));
+        for (team, x) in [(a, 64), (b, 256)] {
+            assert!(game.place_building(
+                team,
+                SimVec2::from_ints(x, 64),
+                BuildingKind::Headquarters
+            ));
         }
         let id = game.buildings().nth(1).unwrap().id;
-        assert_eq!(game.building(id).unwrap().footprint(), Building::size() * s!(2));
+        assert_eq!(
+            game.building(id).unwrap().footprint(),
+            Building::size() * s!(2)
+        );
         let min = game.building(id).unwrap().min;
         game.delete_buildings(a, &[id]);
         assert!(game.building(id).is_some());
@@ -897,29 +1341,54 @@ mod gameplay3_tests {
 
     #[test]
     fn upgrades_and_shared_rally() {
-        let mut g = Game::new(SimVec2::from_ints(320,320));
+        let mut g = Game::new(SimVec2::from_ints(320, 320));
         let team = g.spawn_team();
-        g.set_starting_resources(team,3000);
-        g.set_starting_ore(team,1000);
-        for x in [64,128] {
-            assert!(g.place_building(team,SimVec2::from_ints(x,64),BuildingKind::Producer { cost:20,build_ticks:3,unit_cap:20 }));
+        g.set_starting_resources(team, 3000);
+        g.set_starting_ore(team, 1000);
+        for x in [64, 128] {
+            assert!(g.place_building(
+                team,
+                SimVec2::from_ints(x, 64),
+                BuildingKind::Producer {
+                    cost: 20,
+                    build_ticks: 3,
+                    unit_cap: 20
+                }
+            ));
         }
-        let a = g.buildings().next().unwrap().id; let b = g.buildings().nth(1).unwrap().id;
-        assert!(!g.can_queue_task(team,a,BuildingTask::MakeCannon));
-        assert!(g.queue_building_task(team,a,BuildingTask::UpgradeSpeed));
-        assert!(g.queue_building_task(team,b,BuildingTask::UnlockCannon));
-        for _ in 0..400 { g.update(); }
+        let a = g.buildings().next().unwrap().id;
+        let b = g.buildings().nth(1).unwrap().id;
+        assert!(!g.can_queue_task(team, a, BuildingTask::MakeCannon));
+        assert!(g.queue_building_task(team, a, BuildingTask::UpgradeSpeed));
+        assert!(g.queue_building_task(team, b, BuildingTask::UnlockCannon));
+        for _ in 0..400 {
+            g.update();
+        }
         assert!(g.building(a).unwrap().speed_upgrade);
         assert!(g.building(b).unwrap().cannon_unlocked);
-        g.set_rally(team,&[a,b],SimVec2::from_ints(200,200));
-        assert_eq!(g.queue_building_tasks(team,&[a,b],BuildingTask::MakeUnit,2),2);
-        for _ in 0..6 { g.update(); }
-        let units: Vec<_> = g.entities.query::<(hecs::Entity,&super::super::Tasks)>().iter().map(|(id,t)| (id,t.queue[0])).collect();
-        assert_eq!(units.len(),2); assert_eq!(units[0].1,units[1].1);
-        assert!(units.iter().any(|(id,_)| (g.unit_speed(*id).unwrap()-s!(30)).abs()<s!(0.01)));
-        assert!(g.queue_building_task(team,b,BuildingTask::MakeCannon));
+        g.set_rally(team, &[a, b], SimVec2::from_ints(200, 200));
+        assert_eq!(
+            g.queue_building_tasks(team, &[a, b], BuildingTask::MakeUnit, 2),
+            2
+        );
+        for _ in 0..6 {
+            g.update();
+        }
+        let units: Vec<_> = g
+            .entities
+            .query::<(hecs::Entity, &super::super::Tasks)>()
+            .iter()
+            .map(|(id, t)| (id, t.queue[0]))
+            .collect();
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].1, units[1].1);
+        assert!(
+            units
+                .iter()
+                .any(|(id, _)| (g.unit_speed(*id).unwrap() - s!(30)).abs() < s!(0.01))
+        );
+        assert!(g.queue_building_task(team, b, BuildingTask::MakeCannon));
     }
-
 
     #[test]
     fn first_worker_builds_hq_even_with_full_cargo_and_trains_replacement() {
@@ -928,19 +1397,37 @@ mod gameplay3_tests {
         game.set_starting_resources(team, 250);
         game.entities.insert_one(team, Participant).unwrap();
         let worker = game.spawn_worker(SimVec2::from_ints(100, 64), TeamMember(team));
-        game.entities.get::<&mut super::super::Worker>(worker).unwrap().cargo = 20;
+        game.entities
+            .get::<&mut super::super::Worker>(worker)
+            .unwrap()
+            .cargo = 20;
         let hq = BuildingType::Headquarters;
         assert!(game.buy_building(team, SimVec2::from_ints(64, 64), hq));
         assert!(!game.buy_building(team, SimVec2::from_ints(224, 64), hq));
         let id = game.buildings().next().unwrap().id;
-        assert_eq!(game.building(id).unwrap().footprint(), Building::size() * s!(2));
-        for _ in 0..180 { game.update(); }
+        assert_eq!(
+            game.building(id).unwrap().footprint(),
+            Building::size() * s!(2)
+        );
+        for _ in 0..180 {
+            game.update();
+        }
         assert_eq!(game.building(id).unwrap().construction, 0);
         assert!(game.is_active(team));
         assert!(game.can_queue_task(team, id, BuildingTask::MakeWorker));
-        assert_eq!(game.queue_building_tasks(team, &[id], BuildingTask::MakeWorker, 1), 1);
-        for _ in 0..80 { game.update(); }
-        assert_eq!(game.entities.query::<&super::super::Worker>().iter().count(), 2);
+        assert_eq!(
+            game.queue_building_tasks(team, &[id], BuildingTask::MakeWorker, 1),
+            1
+        );
+        for _ in 0..80 {
+            game.update();
+        }
+        assert_eq!(
+            game.entities
+                .query::<&super::super::Worker>()
+                .iter()
+                .count(),
+            2
+        );
     }
-
 }

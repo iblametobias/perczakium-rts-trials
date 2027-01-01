@@ -36,7 +36,12 @@ pub struct Server {
 impl Server {
     /// Starts ticking once `players` clients have connected
     pub fn spawn(address: SocketAddr, players: usize, config: Config) -> io::Result<Self> {
-        if !(1..=crate::example::TEAM_COUNT).contains(&players) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid player count")); }
+        if !(1..=crate::example::TEAM_COUNT).contains(&players) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid player count",
+            ));
+        }
         let socket = UdpSocket::bind(address)?;
         let address = socket.local_addr()?;
         let transport = NetcodeServerTransport::new(
@@ -168,7 +173,10 @@ impl Relay {
     }
 
     fn start(&mut self) {
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
         let mut ids = self.renet.clients_id();
         ids.sort_unstable();
         for (player, id) in ids.into_iter().enumerate() {

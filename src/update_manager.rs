@@ -54,18 +54,16 @@ impl UpdateManager {
         self.last_update = now;
 
         let profiler = &mut self.profiler;
-        self.buffered.get_or_insert_with(BufferedClock::default).advance(
-            elapsed,
-            ready,
-            || {
+        self.buffered
+            .get_or_insert_with(BufferedClock::default)
+            .advance(elapsed, ready, || {
                 let start = Instant::now();
                 update().then(|| {
                     let cost = start.elapsed();
                     profiler.record_tick(cost);
                     cost
                 })
-            },
-        );
+            });
     }
 
     /// Draws the profiler overlay

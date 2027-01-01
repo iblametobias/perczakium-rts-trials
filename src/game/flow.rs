@@ -66,7 +66,12 @@ impl CrowdParams {
         self.weight_at_speed(direction, velocity, TEST_UNIT_SPEED)
     }
 
-    fn weight_at_speed(&self, direction: Option<SimVec2>, velocity: SimVec2, reference_speed: SimScalar) -> u32 {
+    fn weight_at_speed(
+        &self,
+        direction: Option<SimVec2>,
+        velocity: SimVec2,
+        reference_speed: SimScalar,
+    ) -> u32 {
         if !self.directional {
             let stuck = velocity.length_squared() < s!(25.0);
             return if stuck { 3 * LOAD_SCALE } else { LOAD_SCALE };
@@ -182,17 +187,23 @@ impl Game {
     /// Applies the batch that is due, then submits pending orders if none is in flight
     pub(super) fn update_flow_fields(&mut self) {
         let due = self
-            .navigation.batch
+            .navigation
+            .batch
             .as_ref()
             .is_some_and(|b| b.apply_tick == self.tick);
-        let submit = !self.navigation.pending.is_empty() && (due || self.navigation.batch.is_none());
+        let submit =
+            !self.navigation.pending.is_empty() && (due || self.navigation.batch.is_none());
 
         if !due && !submit {
             return;
         }
 
-        if due { self.apply_batch(); }
-        if submit { self.submit_batch(); }
+        if due {
+            self.apply_batch();
+        }
+        if submit {
+            self.submit_batch();
+        }
     }
 
     fn apply_batch(&mut self) {
@@ -218,7 +229,8 @@ impl Game {
         use rayon::prelude::*;
 
         // units waiting for a first field go ahead of refreshes
-        self.navigation.pending
+        self.navigation
+            .pending
             .make_contiguous()
             .sort_by_key(|id| self.navigation.flows.contains_key(id));
         let count = self.navigation.pending.len().min(MAX_BATCH);
@@ -229,7 +241,11 @@ impl Game {
             .into_iter()
             .map(|id| {
                 let order = &self.navigation.orders[&id];
-                let destination = if order.clearance > s!(1.6) { order.anchor } else { order.destination };
+                let destination = if order.clearance > s!(1.6) {
+                    order.anchor
+                } else {
+                    order.destination
+                };
                 let clearance = order.clearance;
 
                 FlowJob {
@@ -265,7 +281,13 @@ impl Game {
                 .map(|job| {
                     (
                         job.order,
-                        FlowField::with_crowd_clearance(&job.map, job.destination, &job.load, &job.crowd, job.clearance),
+                        FlowField::with_crowd_clearance(
+                            &job.map,
+                            job.destination,
+                            &job.load,
+                            &job.crowd,
+                            job.clearance,
+                        ),
                     )
                 })
                 .collect();
@@ -289,8 +311,15 @@ impl Game {
         let flow = self.navigation.flows.get(&order);
         let crowd = self.crowd;
 
-        let reference_speed = self.navigation.orders.get(&order).map_or(TEST_UNIT_SPEED, |o| TEST_UNIT_SPEED.max(o.pace));
-        for (pos, vel, col, tasks) in self.entities.query_mut::<(&Position, &Velocity, &super::Collider, &Tasks)>() {
+        let reference_speed = self
+            .navigation
+            .orders
+            .get(&order)
+            .map_or(TEST_UNIT_SPEED, |o| TEST_UNIT_SPEED.max(o.pace));
+        for (pos, vel, col, tasks) in self
+            .entities
+            .query_mut::<(&Position, &Velocity, &super::Collider, &Tasks)>()
+        {
             if tasks.queue.contains(&order)
                 && pos.0.distance_squared(destination) < GOAL_CALM_RADIUS * GOAL_CALM_RADIUS
             {
@@ -305,11 +334,15 @@ impl Game {
                 });
 
                 let relative_radius = div(col.radius, crate::example::TEST_UNIT_COLLIDER.radius);
-                let weight = (SimScalar::strict_from_num(crowd.weight_at_speed(direction, vel.0, reference_speed))
-                    * relative_radius * relative_radius).round().to_num::<u32>();
-                load[i] = load[i]
-                    .checked_add(weight)
-                    .expect("crowd load overflow");
+                let weight = (SimScalar::strict_from_num(crowd.weight_at_speed(
+                    direction,
+                    vel.0,
+                    reference_speed,
+                )) * relative_radius
+                    * relative_radius)
+                    .round()
+                    .to_num::<u32>();
+                load[i] = load[i].checked_add(weight).expect("crowd load overflow");
             }
         }
 

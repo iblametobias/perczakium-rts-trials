@@ -78,19 +78,35 @@ fn map_dimensions(map_preset: usize, portrait: bool) -> (i32, i32) {
         4 => (3840, 2160),
         _ => unreachable!("map preset is validated by the API"),
     };
-    if portrait { (height, width) } else { (width, height) }
+    if portrait {
+        (height, width)
+    } else {
+        (width, height)
+    }
 }
 
-fn create_state(total_units: usize, map_preset: usize, portrait: bool, players: usize, sandbox: bool) -> ServerState {
+fn create_state(
+    total_units: usize,
+    map_preset: usize,
+    portrait: bool,
+    players: usize,
+    sandbox: bool,
+) -> ServerState {
     let (world_width, world_height) = map_dimensions(map_preset, portrait);
-    let world = TestWorld::with_players(Config {
-        width: world_width,
-        height: world_height,
-        units_per_team: i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32"),
-    }, players, perczakium_rts_trials::example::fresh_seed());
+    let world = TestWorld::with_players(
+        Config {
+            width: world_width,
+            height: world_height,
+            units_per_team: i32::try_from(total_units / TEAM_COUNT).expect("unit count fits i32"),
+        },
+        players,
+        perczakium_rts_trials::example::fresh_seed(),
+    );
     eprintln!(
         "Web server simulation: {} units on a {}x{} map",
-        world.game.entities.query::<&Unit>().iter().count(), world_width, world_height
+        world.game.entities.query::<&Unit>().iter().count(),
+        world_width,
+        world_height
     );
     ServerState {
         world,
@@ -114,9 +130,20 @@ fn snapshot_json(state: &mut ServerState) -> String {
         .world
         .game
         .entities
-        .query::<(hecs::Entity, &Unit, &TeamMember, &Position, Option<&Health>, &perczakium_rts_trials::game::Rotation, Option<&perczakium_rts_trials::game::Worker>)>().iter()
+        .query::<(
+            hecs::Entity,
+            &Unit,
+            &TeamMember,
+            &Position,
+            Option<&Health>,
+            &perczakium_rts_trials::game::Rotation,
+            Option<&perczakium_rts_trials::game::Worker>,
+        )>()
+        .iter()
     {
-        let Some(team) = state.world.teams.iter().position(|&t| t == member.0) else { continue };
+        let Some(team) = state.world.teams.iter().position(|&t| t == member.0) else {
+            continue;
+        };
         let id = entity.to_bits().get();
         units.push((
             id,
@@ -125,8 +152,16 @@ fn snapshot_json(state: &mut ServerState) -> String {
             position.0.y.to_num::<f32>(),
             health.map_or(1.0, |h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
             state.world.game.unit_kind(entity).0,
-            rotation.forward.x.to_num::<f32>(), rotation.forward.y.to_num::<f32>(),
-            state.world.game.unit_speed(entity).unwrap_or_default().to_num::<f32>(), worker.map_or(0, |w| w.cargo), worker.map_or(0, |w| w.cargo_kind as u8),
+            rotation.forward.x.to_num::<f32>(),
+            rotation.forward.y.to_num::<f32>(),
+            state
+                .world
+                .game
+                .unit_speed(entity)
+                .unwrap_or_default()
+                .to_num::<f32>(),
+            worker.map_or(0, |w| w.cargo),
+            worker.map_or(0, |w| w.cargo_kind as u8),
         ));
     }
     units.sort_unstable_by_key(|unit| unit.0);
@@ -146,11 +181,16 @@ fn snapshot_json(state: &mut ServerState) -> String {
         state.metrics.tick_peak_ms,
         walls
     );
-    for (index, (id, team, x, y, health, kind, dx, dy, speed, cargo, cargo_kind)) in units.into_iter().enumerate() {
+    for (index, (id, team, x, y, health, kind, dx, dy, speed, cargo, cargo_kind)) in
+        units.into_iter().enumerate()
+    {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[\"{id}\",{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo},{cargo_kind}]");
+        let _ = write!(
+            json,
+            "[\"{id}\",{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo},{cargo_kind}]"
+        );
     }
     json.push_str("],\"shots\":[");
     for (index, shot) in state.world.game.projectiles().iter().enumerate() {
@@ -166,26 +206,85 @@ fn snapshot_json(state: &mut ServerState) -> String {
         if index != 0 {
             json.push(',');
         }
-        let team = state.world.teams.iter().position(|&t| t == b.team).unwrap_or(0);
+        let team = state
+            .world
+            .teams
+            .iter()
+            .position(|&t| t == b.team)
+            .unwrap_or(0);
         let x = b.min.x.to_num::<f32>();
         let y = b.min.y.to_num::<f32>();
-        let kind = match b.building_type() { BuildingType::Warehouse => 0, BuildingType::Producer => 1, BuildingType::Headquarters => 2, BuildingType::Tower => 3 };
-        let rally = b.rally.map_or("null".to_owned(), |p| format!("[{},{}]", p.x.to_num::<f32>(), p.y.to_num::<f32>()));
+        let kind = match b.building_type() {
+            BuildingType::Warehouse => 0,
+            BuildingType::Producer => 1,
+            BuildingType::Headquarters => 2,
+            BuildingType::Tower => 3,
+        };
+        let rally = b.rally.map_or("null".to_owned(), |p| {
+            format!("[{},{}]", p.x.to_num::<f32>(), p.y.to_num::<f32>())
+        });
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
-        let queue = b.tasks.iter().map(|task| task.0.to_string()).collect::<Vec<_>>().join(",");
-        let offers = state.world.game.available_abilities(b.team,b.id).into_iter()
-            .map(|task| format!("[{},{},{},{}]", task.0, b.task_cost(task), task.stats().ui_slot, state.world.game.task_ore_cost(task))).collect::<Vec<_>>().join(",");
+        let queue = b
+            .tasks
+            .iter()
+            .map(|task| task.0.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let offers = state
+            .world
+            .game
+            .available_abilities(b.team, b.id)
+            .into_iter()
+            .map(|task| {
+                format!(
+                    "[{},{},{},{}]",
+                    task.0,
+                    b.task_cost(task),
+                    task.stats().ui_slot,
+                    state.world.game.task_ore_cost(task)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         let cap = b.unit_cap(state.world.game.building_unit_cap);
-        let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}],[{offers}],{cap}]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
+        let _ = write!(
+            json,
+            "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}],[{offers}],{cap}]",
+            b.id.to_bits().get(),
+            b.tasks.len(),
+            b.timer,
+            b.footprint().to_num::<f32>(),
+            b.construction,
+            b.speed_upgrade,
+            b.cannon_unlocked
+        );
     }
     json.push_str("],\"deposits\":[");
-    for (i,d) in state.world.game.deposits().iter().enumerate() {
-        if i != 0 { json.push(','); }
-        let _ = write!(json,"[{},{},{},{},{},{}]",d.position.x.to_num::<f32>(),d.position.y.to_num::<f32>(),d.remaining,d.kind as u8,d.approach().x.to_num::<f32>(),d.approach().y.to_num::<f32>());
+    for (i, d) in state.world.game.deposits().iter().enumerate() {
+        if i != 0 {
+            json.push(',');
+        }
+        let _ = write!(
+            json,
+            "[{},{},{},{},{},{}]",
+            d.position.x.to_num::<f32>(),
+            d.position.y.to_num::<f32>(),
+            d.remaining,
+            d.kind as u8,
+            d.approach().x.to_num::<f32>(),
+            d.approach().y.to_num::<f32>()
+        );
     }
-    let ore = state.world.teams.map(|t| state.world.game.ore(t).to_string()).join(",");
-    let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
+    let ore = state
+        .world
+        .teams
+        .map(|t| state.world.game.ore(t).to_string())
+        .join(",");
+    let resources = state
+        .world
+        .teams
+        .map(|t| state.world.game.resources(t).to_string());
     let stats: serde_json::Map<String, serde_json::Value> = perczakium_rts_trials::game::stats().units().filter(|s| s.movement.is_some()).map(|s| {
         let kind = s.id;
         let w = kind.weapons();
@@ -208,23 +307,62 @@ fn snapshot_json(state: &mut ServerState) -> String {
         serde_json::json!({"name":b.name(),"cost":b.cost(),"armor":b.stats().armor.to_num::<f32>(),"size":b.footprint().to_num::<f32>()}));
     let building_stats = serde_json::json!(building_stats);
     let mut mobile_abilities = serde_json::Map::new();
-    for (id,member,production) in state.world.game.entities.query::<(hecs::Entity,&TeamMember,&perczakium_rts_trials::game::Production)>().with::<&Unit>().iter() {
-        let offers: Vec<_> = state.world.game.available_abilities(member.0,id).into_iter().map(|t|
-            serde_json::json!([t.0,t.stats().cost,t.stats().ui_slot,state.world.game.can_queue_task(member.0,id,t),state.world.game.task_ore_cost(t)])).collect();
+    for (id, member, production) in state
+        .world
+        .game
+        .entities
+        .query::<(
+            hecs::Entity,
+            &TeamMember,
+            &perczakium_rts_trials::game::Production,
+        )>()
+        .with::<&Unit>()
+        .iter()
+    {
+        let offers: Vec<_> = state
+            .world
+            .game
+            .available_abilities(member.0, id)
+            .into_iter()
+            .map(|t| {
+                serde_json::json!([
+                    t.0,
+                    t.stats().cost,
+                    t.stats().ui_slot,
+                    state.world.game.can_queue_task(member.0, id, t),
+                    state.world.game.task_ore_cost(t)
+                ])
+            })
+            .collect();
         let queue: Vec<_> = production.tasks.iter().map(|t| t.0).collect();
-        mobile_abilities.insert(id.to_bits().get().to_string(),serde_json::json!({"offers":offers,"queue":queue,"timer":production.timer}));
+        mobile_abilities.insert(
+            id.to_bits().get().to_string(),
+            serde_json::json!({"offers":offers,"queue":queue,"timer":production.timer}),
+        );
     }
     let mobile_abilities = serde_json::Value::Object(mobile_abilities);
 
-    let winner = state.world.game.winner().and_then(|t| state.world.teams.iter().position(|&id| id == t)).map_or("null".to_owned(), |i| i.to_string());
-    let active = state.world.teams.map(|t| state.world.game.is_active(t).to_string()).join(",");
+    let winner = state
+        .world
+        .game
+        .winner()
+        .and_then(|t| state.world.teams.iter().position(|&id| id == t))
+        .map_or("null".to_owned(), |i| i.to_string());
+    let active = state
+        .world
+        .teams
+        .map(|t| state.world.game.is_active(t).to_string())
+        .join(",");
     let finished = state.world.game.match_finished();
     let _ = write!(
         json,
         "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"ore\":[{ore}],\"unitStats\":{stats},\"taskStats\":{task_stats},\"buildingStats\":{building_stats},\"mobileAbilities\":{mobile_abilities},\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
-        state.sandbox, Building::size().to_num::<f32>(),
-        resources.join(","), state.world.game.building_unit_cap,
-        Building::tower_attack().damage.to_num::<f32>(), Building::tower_attack().range.to_num::<f32>(),
+        state.sandbox,
+        Building::size().to_num::<f32>(),
+        resources.join(","),
+        state.world.game.building_unit_cap,
+        Building::tower_attack().damage.to_num::<f32>(),
+        Building::tower_attack().range.to_num::<f32>(),
         Building::tower_attack().reload as f32 / TICKS_PER_SECOND as f32
     );
     json
@@ -232,7 +370,10 @@ fn snapshot_json(state: &mut ServerState) -> String {
 
 fn field_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\"");
-    body.split_once(&needle)?.1.split_once(':').map(|(_, value)| value.trim_start())
+    body.split_once(&needle)?
+        .1
+        .split_once(':')
+        .map(|(_, value)| value.trim_start())
 }
 
 fn number_field(body: &str, key: &str) -> Result<f64, String> {
@@ -283,9 +424,13 @@ fn ids_field(body: &str, key: &str) -> Result<Vec<hecs::Entity>, String> {
     values
         .split(',')
         .map(|value| {
-            let bits = value.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+            let bits = value
+                .trim()
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
                 .and_then(|v| v.parse::<u64>().ok());
-            bits.and_then(hecs::Entity::from_bits).ok_or_else(|| format!("invalid entity id in '{key}'"))
+            bits.and_then(hecs::Entity::from_bits)
+                .ok_or_else(|| format!("invalid entity id in '{key}'"))
         })
         .collect()
 }
@@ -307,12 +452,18 @@ fn world_position(body: &str, world_width: i32, world_height: i32) -> Result<Sim
 fn selected_entities(state: &ServerState, team: usize, ids: &[hecs::Entity]) -> Vec<hecs::Entity> {
     let owner = state.world.teams[team];
     let world = &state.world.game.entities;
-    ids.iter().copied().filter(|&id| world.satisfies::<&Unit>(id)
-        && world.get::<&TeamMember>(id).is_ok_and(|t| t.0 == owner)).collect()
+    ids.iter()
+        .copied()
+        .filter(|&id| {
+            world.satisfies::<&Unit>(id) && world.get::<&TeamMember>(id).is_ok_and(|t| t.0 == owner)
+        })
+        .collect()
 }
 
 fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
-    let mut state = state.lock().map_err(|_| "simulation state lock poisoned".to_owned())?;
+    let mut state = state
+        .lock()
+        .map_err(|_| "simulation state lock poisoned".to_owned())?;
     match path {
         "/api/config" => {
             let total_units = integer_field(body, "units")?;
@@ -325,7 +476,9 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("mapPreset must be between 0 and 4".to_owned());
             }
             let players = integer_field(body, "players").unwrap_or(TEAM_COUNT);
-            if !(1..=TEAM_COUNT).contains(&players) { return Err("invalid player count".into()); }
+            if !(1..=TEAM_COUNT).contains(&players) {
+                return Err("invalid player count".into());
+            }
             *state = create_state(total_units, map_preset, portrait, players, state.sandbox);
             Ok("{\"ok\":true}".to_owned())
         }
@@ -339,20 +492,48 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             let ids = ids_field(body, "units")?;
             let units = selected_entities(&state, team, &ids);
             let owner = state.world.teams[team];
-            if !state.world.game.is_active(owner) { return Err("team is not active".into()); }
+            if !state.world.game.is_active(owner) {
+                return Err("team is not active".into());
+            }
             let attack = bool_field(body, "attack").unwrap_or(false);
             let command = if bool_field(body, "patrol").unwrap_or(false) {
                 Command::Patrol { units, destination }
             } else if attack {
-                Command::AttackMove { units, destination, append }
-            } else if let Some(target) = state.world.game.attack_target_at(owner, destination, SimScalar::strict_from_num(number_field(body, "reach").unwrap_or(4.0).clamp(0.0, 100.0))) {
-                Command::AttackTarget { units, target, append }
-            } else { Command::Order { units, destination, append } };
-            state.world.game.queue_next_command(command).map_err(|error| error.to_string())?;
+                Command::AttackMove {
+                    units,
+                    destination,
+                    append,
+                }
+            } else if let Some(target) = state.world.game.attack_target_at(
+                owner,
+                destination,
+                SimScalar::strict_from_num(
+                    number_field(body, "reach").unwrap_or(4.0).clamp(0.0, 100.0),
+                ),
+            ) {
+                Command::AttackTarget {
+                    units,
+                    target,
+                    append,
+                }
+            } else {
+                Command::Order {
+                    units,
+                    destination,
+                    append,
+                }
+            };
+            state
+                .world
+                .game
+                .queue_next_command(command)
+                .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/cycle" => {
-            if !state.sandbox { return Err("sandbox only".into()); }
+            if !state.sandbox {
+                return Err("sandbox only".into());
+            }
             state.world.cycle_tasks();
             Ok("{\"ok\":true}".to_owned())
         }
@@ -381,51 +562,107 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
                 return Err("building footprint is blocked".to_owned());
             }
             let team = state.world.teams[team];
-            if !state.world.game.is_active(team) { return Err("team is not active".into()); }
-            if !state.world.game.building_available(team, kind) { return Err("building unavailable or not enough resources".to_owned()); }
-            state.world.game.queue_next_command(Command::PlaceBuilding { team, center, kind })
+            if !state.world.game.is_active(team) {
+                return Err("team is not active".into());
+            }
+            if !state.world.game.building_available(team, kind) {
+                return Err("building unavailable or not enough resources".to_owned());
+            }
+            state
+                .world
+                .game
+                .queue_next_command(Command::PlaceBuilding { team, center, kind })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/rally" | "/api/delete-buildings" => {
             let team = integer_field(body, "team")?;
-            if team >= TEAM_COUNT { return Err("select a team first".into()); }
+            if team >= TEAM_COUNT {
+                return Err("select a team first".into());
+            }
             let team = state.world.teams[team];
-            if !state.world.game.is_active(team) { return Err("team is not active".into()); }
+            if !state.world.game.is_active(team) {
+                return Err("team is not active".into());
+            }
             let buildings = ids_field(body, "buildings")?;
             let command = if path == "/api/rally" {
-                Command::Rally { team, buildings, destination: world_position(body, state.world_width, state.world_height)? }
-            } else { Command::DeleteBuildings { team, buildings } };
-            state.world.game.queue_next_command(command).map_err(|error| error.to_string())?;
+                Command::Rally {
+                    team,
+                    buildings,
+                    destination: world_position(body, state.world_width, state.world_height)?,
+                }
+            } else {
+                Command::DeleteBuildings { team, buildings }
+            };
+            state
+                .world
+                .game
+                .queue_next_command(command)
+                .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/building-task" => {
             let team = integer_field(body, "team")?;
-            if team >= TEAM_COUNT { return Err("select a team first".to_owned()); }
+            if team >= TEAM_COUNT {
+                return Err("select a team first".to_owned());
+            }
             let team = state.world.teams[team];
             let buildings = ids_field(body, "buildings")?;
-            let task = u8::try_from(integer_field(body, "task").unwrap_or(0)).ok().and_then(BuildingTask::from_code).ok_or("unknown task")?;
+            let task = u8::try_from(integer_field(body, "task").unwrap_or(0))
+                .ok()
+                .and_then(BuildingTask::from_code)
+                .ok_or("unknown task")?;
             let count = integer_field(body, "count")?;
-            if !(1..=10).contains(&count) { return Err("count must be 1 through 10".to_owned()); }
-            if !buildings.iter().any(|&id| state.world.game.can_queue_task(team, id, task)) {
-                return Err("building unavailable, population cap reached, or not enough resources".to_owned());
+            if !(1..=10).contains(&count) {
+                return Err("count must be 1 through 10".to_owned());
             }
-            state.world.game.queue_next_command(Command::QueueBuildingTasks { team, buildings, task, count: count as u8 })
+            if !buildings
+                .iter()
+                .any(|&id| state.world.game.can_queue_task(team, id, task))
+            {
+                return Err(
+                    "building unavailable, population cap reached, or not enough resources"
+                        .to_owned(),
+                );
+            }
+            state
+                .world
+                .game
+                .queue_next_command(Command::QueueBuildingTasks {
+                    team,
+                    buildings,
+                    task,
+                    count: count as u8,
+                })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/cancel-task" => {
             let team = integer_field(body, "team")?;
-            if team >= TEAM_COUNT { return Err("select a team first".into()); }
+            if team >= TEAM_COUNT {
+                return Err("select a team first".into());
+            }
             let team = state.world.teams[team];
             let buildings = ids_field(body, "buildings")?;
             let count = integer_field(body, "count")?;
-            if !(1..=10).contains(&count) { return Err("count must be 1 through 10".into()); }
-            state.world.game.queue_next_command(Command::CancelBuildingTasks { team, buildings, count: count as u8 }).map_err(|error| error.to_string())?;
+            if !(1..=10).contains(&count) {
+                return Err("count must be 1 through 10".into());
+            }
+            state
+                .world
+                .game
+                .queue_next_command(Command::CancelBuildingTasks {
+                    team,
+                    buildings,
+                    count: count as u8,
+                })
+                .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
         "/api/tile" => {
-            if !state.sandbox { return Err("sandbox only".into()); }
+            if !state.sandbox {
+                return Err("sandbox only".into());
+            }
             let position = world_position(body, state.world_width, state.world_height)?;
             let tile = if bool_field(body, "wall")? {
                 Tile::Wall
@@ -449,7 +686,11 @@ fn handle_api(path: &str, body: &str, state: &Arc<Mutex<ServerState>>) -> Result
             state
                 .world
                 .game
-                .queue_next_command(if path == "/api/hold" { Command::HoldPosition { units } } else { Command::ClearOrders { units } })
+                .queue_next_command(if path == "/api/hold" {
+                    Command::HoldPosition { units }
+                } else {
+                    Command::ClearOrders { units }
+                })
                 .map_err(|error| error.to_string())?;
             Ok("{\"ok\":true}".to_owned())
         }
@@ -496,7 +737,12 @@ fn serve_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>) -> st
         }
     }
     if content_length > 64 * 1024 {
-        return write_response(&mut stream, "413 Payload Too Large", "text/plain; charset=utf-8", b"request body too large");
+        return write_response(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain; charset=utf-8",
+            b"request body too large",
+        );
     }
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body)?;
@@ -518,29 +764,57 @@ fn serve_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>) -> st
         ("GET", "/keybinds.js") => {
             let json = perczakium_rts_trials::keybinds::Keybinds::configured_json()
                 .map_err(|e| std::io::Error::other(format!("keybinds.json: {e}")))?;
-            let script = format!("const KEYBINDS = {json};\n{}", include_str!("../../web/keybinds.js"));
-            write_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", script.as_bytes())
+            let script = format!(
+                "const KEYBINDS = {json};\n{}",
+                include_str!("../../web/keybinds.js")
+            );
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                script.as_bytes(),
+            )
         }
         ("GET", "/api/state") => {
             let result = state
                 .lock()
                 .map(|mut state| snapshot_json(&mut state))
                 .unwrap_or_else(|_| "{\"error\":\"simulation state lock poisoned\"}".to_owned());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", result.as_bytes())
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                result.as_bytes(),
+            )
         }
         ("POST", path) if path.starts_with("/api/") => {
             let body = String::from_utf8_lossy(&body);
             match handle_api(path, &body, &state) {
-                Ok(result) => write_response(&mut stream, "200 OK", "application/json; charset=utf-8", result.as_bytes()),
+                Ok(result) => write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    result.as_bytes(),
+                ),
                 Err(error) => {
                     let escaped = error.replace('\\', "\\\\").replace('"', "\\\"");
                     let result = format!("{{\"error\":\"{escaped}\"}}");
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", result.as_bytes())
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        result.as_bytes(),
+                    )
                 }
             }
         }
         ("OPTIONS", _) => write_response(&mut stream, "204 No Content", "text/plain", b""),
-        _ => write_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"not found"),
+        _ => write_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"not found",
+        ),
     }
 }
 
@@ -550,11 +824,14 @@ fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!("Usage: cargo run --release --bin web -- [--bind ADDRESS] [--sandbox]\nDefault address: 127.0.0.1:8080");
+            println!(
+                "Usage: cargo run --release --bin web -- [--bind ADDRESS] [--sandbox]\nDefault address: 127.0.0.1:8080"
+            );
             return Ok(());
         }
-        if arg == "--sandbox" { sandbox = true; }
-        else if arg == "--bind" {
+        if arg == "--sandbox" {
+            sandbox = true;
+        } else if arg == "--bind" {
             bind = args.next().unwrap_or_else(|| "127.0.0.1:8080".to_owned());
         } else if let Some(value) = arg.strip_prefix("--bind=") {
             bind = value.to_owned();

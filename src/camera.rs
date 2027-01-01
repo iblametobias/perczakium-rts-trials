@@ -22,7 +22,9 @@ impl Camera {
     }
 
     pub fn focus(&mut self, position: Vec2, map: Vec2, viewport: Vec2) {
-        let fit = (viewport.x / map.x).min(viewport.y / map.y).clamp(0.05, 1.0);
+        let fit = (viewport.x / map.x)
+            .min(viewport.y / map.y)
+            .clamp(0.05, 1.0);
         let margin = position.min(map - position).max(Vec2::splat(1.0));
         let needed = (viewport.x / (2.0 * margin.x)).max(viewport.y / (2.0 * margin.y));
         self.zoom = needed.max(fit);
@@ -32,7 +34,9 @@ impl Camera {
 
     pub fn zoom_at(&mut self, mouse: Vec2, factor: f32, map: Vec2, viewport: Vec2) {
         let before = self.to_world_position(mouse);
-        let fit = (viewport.x / map.x).min(viewport.y / map.y).clamp(0.05, 1.0);
+        let fit = (viewport.x / map.x)
+            .min(viewport.y / map.y)
+            .clamp(0.05, 1.0);
         self.zoom = (self.zoom * factor).clamp(fit, 8.0);
         self.position += before - self.to_world_position(mouse);
         self.constrain(map, viewport);

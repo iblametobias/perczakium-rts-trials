@@ -20,17 +20,44 @@ impl UnitKind {
     pub const Scout: Self = Self(3);
     pub const Heavy: Self = Self(4);
     pub const Ranged: Self = Self(5);
-    pub const ALL: [Self; 6] = [Self::Infantry, Self::Cannon, Self::Worker, Self::Scout, Self::Heavy, Self::Ranged];
-    pub fn stats(self) -> &'static super::UnitStats { super::stats().unit(self).expect("unit kind") }
-    fn movement(self) -> &'static super::MovementStats { self.stats().movement.as_ref().expect("mobile unit") }
-    pub fn name(self) -> &'static str { &self.stats().display_name }
-    pub fn radius(self) -> SimScalar { self.movement().radius }
-    pub fn speed(self) -> SimScalar { self.movement().speed }
-    pub fn vision_range(self) -> SimScalar { self.stats().vision }
-    pub fn health(self) -> SimScalar { self.stats().hp }
-    pub fn mass(self) -> SimScalar { self.movement().mass }
-    pub fn weapons(self) -> super::Weapons { self.stats().weapons }
-    pub(super) fn rank(self) -> u8 { self.movement().formation_rank }
+    pub const ALL: [Self; 6] = [
+        Self::Infantry,
+        Self::Cannon,
+        Self::Worker,
+        Self::Scout,
+        Self::Heavy,
+        Self::Ranged,
+    ];
+    pub fn stats(self) -> &'static super::UnitStats {
+        super::stats().unit(self).expect("unit kind")
+    }
+    fn movement(self) -> &'static super::MovementStats {
+        self.stats().movement.as_ref().expect("mobile unit")
+    }
+    pub fn name(self) -> &'static str {
+        &self.stats().display_name
+    }
+    pub fn radius(self) -> SimScalar {
+        self.movement().radius
+    }
+    pub fn speed(self) -> SimScalar {
+        self.movement().speed
+    }
+    pub fn vision_range(self) -> SimScalar {
+        self.stats().vision
+    }
+    pub fn health(self) -> SimScalar {
+        self.stats().hp
+    }
+    pub fn mass(self) -> SimScalar {
+        self.movement().mass
+    }
+    pub fn weapons(self) -> super::Weapons {
+        self.stats().weapons
+    }
+    pub(super) fn rank(self) -> u8 {
+        self.movement().formation_rank
+    }
 }
 
 #[derive(hecs::Bundle)]
@@ -78,9 +105,11 @@ impl Tasks {
 
     /// The post, if the unit is on its way to it or standing on it
     pub(super) fn active_post(&self) -> Option<&Post> {
-        self.post
-            .as_ref()
-            .filter(|post| self.combat_target.is_none() && self.queue.len() == 1 && self.following == Some(post.order))
+        self.post.as_ref().filter(|post| {
+            self.combat_target.is_none()
+                && self.queue.len() == 1
+                && self.following == Some(post.order)
+        })
     }
 }
 
@@ -116,17 +145,35 @@ pub struct Resistance(pub(crate) SimScalar);
 
 /// Fixed-point unit heading and optional combat aim.
 #[derive(Clone, Copy, Debug)]
-pub struct Rotation { pub forward: SimVec2, pub(crate) aim: Option<SimVec2> }
+pub struct Rotation {
+    pub forward: SimVec2,
+    pub(crate) aim: Option<SimVec2>,
+}
 impl Default for Rotation {
-    fn default() -> Self { Self { forward: SimVec2::X, aim: None } }
+    fn default() -> Self {
+        Self {
+            forward: SimVec2::X,
+            aim: None,
+        }
+    }
 }
 impl Rotation {
     pub(crate) fn turn(&mut self, target: SimVec2) {
         let target = target.normalize_or_zero();
-        if target == SimVec2::ZERO { return; }
-        if self.forward.dot(target) >= crate::s!(0.9659) { self.forward = target; return; }
+        if target == SimVec2::ZERO {
+            return;
+        }
+        if self.forward.dot(target) >= crate::s!(0.9659) {
+            self.forward = target;
+            return;
+        }
         let side = self.forward.perp();
-        let sign = if side.dot(target) < crate::s!(0) { crate::s!(-1) } else { crate::s!(1) };
-        self.forward = (self.forward * crate::s!(0.9659) + side * (sign * crate::s!(0.2588))).normalize_or_zero();
+        let sign = if side.dot(target) < crate::s!(0) {
+            crate::s!(-1)
+        } else {
+            crate::s!(1)
+        };
+        self.forward = (self.forward * crate::s!(0.9659) + side * (sign * crate::s!(0.2588)))
+            .normalize_or_zero();
     }
 }

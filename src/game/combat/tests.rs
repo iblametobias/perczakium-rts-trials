@@ -218,7 +218,6 @@ fn battles_are_deterministic_across_thread_counts() {
     assert_eq!(one, on(7));
 }
 
-
 #[test]
 fn melee_and_ranged_damage_buildings_and_release_their_tiles() {
     use crate::game::BuildingType;
@@ -279,28 +278,43 @@ fn explicit_target_ignores_closer_enemy_and_finishes_on_death() {
     run(&mut game, 9);
     assert!(!game.entities.contains(enemy));
     assert_eq!(health(&game, closer), s!(100));
-    assert!(game.entities.get::<&Tasks>(attacker).unwrap().queue.is_empty());
+    assert!(
+        game.entities
+            .get::<&Tasks>(attacker)
+            .unwrap()
+            .queue
+            .is_empty()
+    );
 }
 
 #[test]
 fn cannon_minimum_range_forward_and_inverse_square_damage() {
     assert_eq!(splash_damage(s!(35), s!(0)), s!(35));
     assert_eq!(splash_damage(s!(35), s!(256)), s!(8.75));
-    let (mut game,a,b) = game();
-    let cannon = game.spawn_cannon(SimVec2::from_ints(280,100),TeamMember(a));
-    let close = unit(&mut game,b,160,NONE);
-    run(&mut game,5);
+    let (mut game, a, b) = game();
+    let cannon = game.spawn_cannon(SimVec2::from_ints(280, 100), TeamMember(a));
+    let close = unit(&mut game, b, 160, NONE);
+    run(&mut game, 5);
     assert!(game.projectiles().is_empty());
-    assert_eq!(health(&game,close),s!(100));
+    assert_eq!(health(&game, close), s!(100));
     game.entities.despawn(close).unwrap();
-    let far = unit(&mut game,b,40,NONE);
-    run(&mut game,1);
+    let far = unit(&mut game, b, 40, NONE);
+    run(&mut game, 1);
     assert!(game.projectiles().is_empty()); // facing +X, target behind
-    run(&mut game,30);
-    assert_eq!(health(&game,far),s!(65));
-    assert_eq!(game.entities.get::<&super::super::Collider>(cannon).unwrap().radius,s!(1.6) * s!(2));
-    assert_eq!(game.entities.get::<&super::super::Mass>(cannon).unwrap().0,s!(4));
-    assert!((game.unit_speed(cannon).unwrap()-s!(10)).abs() < s!(0.01));
+    run(&mut game, 30);
+    assert_eq!(health(&game, far), s!(65));
+    assert_eq!(
+        game.entities
+            .get::<&super::super::Collider>(cannon)
+            .unwrap()
+            .radius,
+        s!(1.6) * s!(2)
+    );
+    assert_eq!(
+        game.entities.get::<&super::super::Mass>(cannon).unwrap().0,
+        s!(4)
+    );
+    assert!((game.unit_speed(cannon).unwrap() - s!(10)).abs() < s!(0.01));
 }
 
 #[test]
@@ -312,9 +326,15 @@ fn attack_move_pursues_visible_enemy_outside_weapon_range_and_resumes() {
     game.entities.get::<&mut Health>(enemy).unwrap().current = s!(10);
     game.attack_move(vec![attacker], SimVec2::from_ints(230, 100), false);
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(enemy));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(enemy)
+    );
     run(&mut game, 100);
-    assert!(!game.entities.contains(enemy), "melee unit must chase off its original route");
+    assert!(
+        !game.entities.contains(enemy),
+        "melee unit must chase off its original route"
+    );
     run(&mut game, 200);
     assert!(game.entities.get::<&Position>(attacker).unwrap().0.x > s!(160));
 }
@@ -325,19 +345,37 @@ fn attack_move_keeps_target_and_respects_vision() {
     let attacker = unit(&mut game, a, 60, MELEE);
     let first = unit(&mut game, b, 90, NONE);
     let second = unit(&mut game, b, 160, NONE);
-    game.entities.get::<&mut super::super::VisionRange>(attacker).unwrap().0 = s!(35);
+    game.entities
+        .get::<&mut super::super::VisionRange>(attacker)
+        .unwrap()
+        .0 = s!(35);
     game.attack_move(vec![attacker], SimVec2::from_ints(230, 100), false);
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(first));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(first)
+    );
     game.entities.get::<&mut Position>(second).unwrap().0 = SimVec2::from_ints(60, 110);
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(first));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(first)
+    );
     game.entities.despawn(first).unwrap();
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(second));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(second)
+    );
     game.entities.get::<&mut Position>(second).unwrap().0 = SimVec2::from_ints(280, 280);
     game.update();
-    assert!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target.is_none());
+    assert!(
+        game.entities
+            .get::<&Tasks>(attacker)
+            .unwrap()
+            .combat_target
+            .is_none()
+    );
 }
 
 #[test]
@@ -348,20 +386,42 @@ fn explicit_melee_target_pursues_even_outside_vision() {
     game.entities.get::<&mut Health>(target).unwrap().current = s!(10);
     game.attack_target(vec![attacker], target, false);
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(target));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(target)
+    );
     run(&mut game, 170);
     assert!(!game.entities.contains(target));
-    assert!(game.entities.get::<&Tasks>(attacker).unwrap().queue.is_empty());
+    assert!(
+        game.entities
+            .get::<&Tasks>(attacker)
+            .unwrap()
+            .queue
+            .is_empty()
+    );
 }
 
 #[test]
 fn enemy_click_has_minimum_hitbox_and_ignores_allies() {
     let (mut game, a, b) = game();
-    let scout = game.spawn_typed_unit(SimVec2::from_ints(100, 100), TeamMember(b), super::super::UnitKind::Scout);
+    let scout = game.spawn_typed_unit(
+        SimVec2::from_ints(100, 100),
+        TeamMember(b),
+        super::super::UnitKind::Scout,
+    );
     unit(&mut game, a, 103, NONE);
-    assert_eq!(game.attack_target_at(a, SimVec2::from_ints(103, 100), s!(0)), Some(scout));
-    assert_eq!(game.attack_target_at(a, SimVec2::from_ints(109, 100), s!(0)), None);
-    assert_eq!(game.attack_target_at(a, SimVec2::from_ints(109, 100), s!(12)), Some(scout));
+    assert_eq!(
+        game.attack_target_at(a, SimVec2::from_ints(103, 100), s!(0)),
+        Some(scout)
+    );
+    assert_eq!(
+        game.attack_target_at(a, SimVec2::from_ints(109, 100), s!(0)),
+        None
+    );
+    assert_eq!(
+        game.attack_target_at(a, SimVec2::from_ints(109, 100), s!(12)),
+        Some(scout)
+    );
 }
 
 #[test]
@@ -370,7 +430,10 @@ fn every_unit_kind_has_vision_and_hashes_it() {
     let (mut game, a, _) = game();
     for kind in UnitKind::ALL {
         let id = game.spawn_typed_unit(SimVec2::from_ints(100, 100), TeamMember(a), kind);
-        assert_eq!(game.entities.get::<&VisionRange>(id).unwrap().0, kind.vision_range());
+        assert_eq!(
+            game.entities.get::<&VisionRange>(id).unwrap().0,
+            kind.vision_range()
+        );
         let hash = game.state_hash();
         game.entities.get::<&mut VisionRange>(id).unwrap().0 += s!(1);
         assert_ne!(hash, game.state_hash());
@@ -386,10 +449,19 @@ fn attack_move_does_not_acquire_through_walls_or_interrupt_move_orders() {
     game.set_tile(SimVec2::from_ints(76, 100), crate::map::Tile::Wall);
     game.attack_move(vec![attacker], destination, false);
     game.update();
-    assert!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target.is_none());
+    assert!(
+        game.entities
+            .get::<&Tasks>(attacker)
+            .unwrap()
+            .combat_target
+            .is_none()
+    );
     game.set_tile(SimVec2::from_ints(76, 100), crate::map::Tile::Open);
     game.update();
-    assert_eq!(game.entities.get::<&Tasks>(attacker).unwrap().combat_target, Some(enemy));
+    assert_eq!(
+        game.entities.get::<&Tasks>(attacker).unwrap().combat_target,
+        Some(enemy)
+    );
     game.order(vec![attacker], destination, false);
     game.update();
     let tasks = game.entities.get::<&Tasks>(attacker).unwrap();

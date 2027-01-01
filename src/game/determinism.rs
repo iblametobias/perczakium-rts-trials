@@ -82,7 +82,15 @@ impl Game {
         self.navigation.map_dirty.hash(&mut hash);
         self.economy_state.deposits.len().hash(&mut hash);
         self.economy_state.initial_ore.hash(&mut hash);
-        for d in &self.economy_state.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); d.kind.hash(&mut hash); d.access.is_some().hash(&mut hash); if let Some(p)=d.access { hash_vec2(p,&mut hash); } }
+        for d in &self.economy_state.deposits {
+            hash_vec2(d.position, &mut hash);
+            d.remaining.hash(&mut hash);
+            d.kind.hash(&mut hash);
+            d.access.is_some().hash(&mut hash);
+            if let Some(p) = d.access {
+                hash_vec2(p, &mut hash);
+            }
+        }
 
         let mut teams: Vec<_> = self
             .entities
@@ -94,10 +102,19 @@ impl Game {
         (teams.len() as u64).hash(&mut hash);
         for id in teams {
             id.to_bits().get().hash(&mut hash);
-            self.resources(id).hash(&mut hash); self.ore(id).hash(&mut hash);
-            if let Ok(u) = self.entities.get::<&super::Upgrades>(id) { u.speed.hash(&mut hash); u.cannon.hash(&mut hash); u.technologies.hash(&mut hash); }
-            self.entities.satisfies::<&super::Participant>(id).hash(&mut hash);
-            self.entities.satisfies::<&super::Eliminated>(id).hash(&mut hash);
+            self.resources(id).hash(&mut hash);
+            self.ore(id).hash(&mut hash);
+            if let Ok(u) = self.entities.get::<&super::Upgrades>(id) {
+                u.speed.hash(&mut hash);
+                u.cannon.hash(&mut hash);
+                u.technologies.hash(&mut hash);
+            }
+            self.entities
+                .satisfies::<&super::Participant>(id)
+                .hash(&mut hash);
+            self.entities
+                .satisfies::<&super::Eliminated>(id)
+                .hash(&mut hash);
         }
 
         let mut entities: Vec<_> = self
@@ -138,9 +155,19 @@ impl Game {
                 self.entities.get::<&super::Weapons>(entity).ok().as_deref(),
                 &mut hash,
             );
-            if let Ok(r) = self.entities.get::<&super::Rotation>(entity) { hash_vec2(r.forward, &mut hash); r.aim.is_some().hash(&mut hash); if let Some(a) = r.aim { hash_vec2(a, &mut hash); } }
+            if let Ok(r) = self.entities.get::<&super::Rotation>(entity) {
+                hash_vec2(r.forward, &mut hash);
+                r.aim.is_some().hash(&mut hash);
+                if let Some(a) = r.aim {
+                    hash_vec2(a, &mut hash);
+                }
+            }
             let worker = self.entities.get::<&super::Worker>(entity).ok();
-            worker.is_some().hash(&mut hash); if let Some(w) = worker { w.hash_state(&mut hash); tasks.economy.hash(&mut hash); }
+            worker.is_some().hash(&mut hash);
+            if let Some(w) = worker {
+                w.hash_state(&mut hash);
+                tasks.economy.hash(&mut hash);
+            }
             hash_vec2(p.0, &mut hash);
             hash_vec2(previous.0, &mut hash);
             hash_vec2(velocity.0, &mut hash);
@@ -149,14 +176,23 @@ impl Game {
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
             (self.unit_kind(entity).0).hash(&mut hash);
-            self.entities.get::<&super::VisionRange>(entity).expect("unit vision").0.to_bits().hash(&mut hash);
+            self.entities
+                .get::<&super::VisionRange>(entity)
+                .expect("unit vision")
+                .0
+                .to_bits()
+                .hash(&mut hash);
             tasks.engaged.hash(&mut hash);
             tasks.combat_target.hash(&mut hash);
             tasks.pursuit.is_some().hash(&mut hash);
-            if let Some(dir) = tasks.pursuit { hash_vec2(dir, &mut hash); }
+            if let Some(dir) = tasks.pursuit {
+                hash_vec2(dir, &mut hash);
+            }
             tasks.patrol.hash(&mut hash);
             tasks.hold.is_some().hash(&mut hash);
-            if let Some(p) = tasks.hold { hash_vec2(p, &mut hash); }
+            if let Some(p) = tasks.hold {
+                hash_vec2(p, &mut hash);
+            }
             match tasks.following {
                 Some(id) => {
                     1u8.hash(&mut hash);
@@ -257,25 +293,66 @@ impl super::Command {
                 hash_vec2(*destination, hash);
                 append.hash(hash);
             }
-            Self::AttackMove { units, destination, append } => {
-                8u8.hash(hash); units.len().hash(hash);
-                for id in units { id.to_bits().get().hash(hash); }
-                hash_vec2(*destination, hash); append.hash(hash);
+            Self::AttackMove {
+                units,
+                destination,
+                append,
+            } => {
+                8u8.hash(hash);
+                units.len().hash(hash);
+                for id in units {
+                    id.to_bits().get().hash(hash);
+                }
+                hash_vec2(*destination, hash);
+                append.hash(hash);
             }
-            Self::AttackTarget { units, target, append } => {
-                9u8.hash(hash); units.len().hash(hash);
-                for id in units { id.to_bits().get().hash(hash); }
-                target.hash(hash); append.hash(hash);
+            Self::AttackTarget {
+                units,
+                target,
+                append,
+            } => {
+                9u8.hash(hash);
+                units.len().hash(hash);
+                for id in units {
+                    id.to_bits().get().hash(hash);
+                }
+                target.hash(hash);
+                append.hash(hash);
             }
-            Self::Rally { team, buildings, destination } => {
-                10u8.hash(hash); team.to_bits().get().hash(hash); buildings.hash(hash); hash_vec2(*destination, hash);
+            Self::Rally {
+                team,
+                buildings,
+                destination,
+            } => {
+                10u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                buildings.hash(hash);
+                hash_vec2(*destination, hash);
             }
             Self::DeleteBuildings { team, buildings } => {
-                11u8.hash(hash); team.to_bits().get().hash(hash); buildings.hash(hash);
+                11u8.hash(hash);
+                team.to_bits().get().hash(hash);
+                buildings.hash(hash);
             }
-            Self::HoldPosition { units } => { 12u8.hash(hash); units.hash(hash); }
-            Self::Patrol { units, destination } => { 13u8.hash(hash); units.hash(hash); hash_vec2(*destination, hash); }
-            Self::CancelBuildingTasks { team, buildings, count } => { 14u8.hash(hash); team.hash(hash); buildings.hash(hash); count.hash(hash); }
+            Self::HoldPosition { units } => {
+                12u8.hash(hash);
+                units.hash(hash);
+            }
+            Self::Patrol { units, destination } => {
+                13u8.hash(hash);
+                units.hash(hash);
+                hash_vec2(*destination, hash);
+            }
+            Self::CancelBuildingTasks {
+                team,
+                buildings,
+                count,
+            } => {
+                14u8.hash(hash);
+                team.hash(hash);
+                buildings.hash(hash);
+                count.hash(hash);
+            }
             Self::ClearOrders { units } => {
                 1u8.hash(hash);
                 (units.len() as u64).hash(hash);
@@ -303,15 +380,26 @@ impl super::Command {
                     super::BuildingType::Tower => 3u8.hash(hash),
                 }
             }
-            Self::QueueBuildingTasks { team, buildings, task, count } => {
+            Self::QueueBuildingTasks {
+                team,
+                buildings,
+                task,
+                count,
+            } => {
                 7u8.hash(hash);
                 team.to_bits().get().hash(hash);
                 buildings.len().hash(hash);
-                for id in buildings { id.hash(hash); }
+                for id in buildings {
+                    id.hash(hash);
+                }
                 task.0.hash(hash);
                 count.hash(hash);
             }
-            Self::QueueBuildingTask { team, building, task } => {
+            Self::QueueBuildingTask {
+                team,
+                building,
+                task,
+            } => {
                 6u8.hash(hash);
                 team.to_bits().get().hash(hash);
                 building.hash(hash);

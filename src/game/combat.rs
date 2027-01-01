@@ -31,10 +31,22 @@ pub struct Health {
 }
 
 impl Health {
-    pub const fn armored(max: SimScalar, armor:SimScalar) -> Self { Self { current:max,max,armor } }
-    pub fn apply_damage(&mut self, damage:SimScalar) { self.current=(self.current-(damage-self.armor).max(s!(0))).max(s!(0)); }
+    pub const fn armored(max: SimScalar, armor: SimScalar) -> Self {
+        Self {
+            current: max,
+            max,
+            armor,
+        }
+    }
+    pub fn apply_damage(&mut self, damage: SimScalar) {
+        self.current = (self.current - (damage - self.armor).max(s!(0))).max(s!(0));
+    }
     pub const fn full(max: SimScalar) -> Self {
-        Self { current: max, max, armor:s!(0) }
+        Self {
+            current: max,
+            max,
+            armor: s!(0),
+        }
     }
 }
 
@@ -68,7 +80,10 @@ pub struct Weapons {
 }
 
 impl Weapons {
-    pub const fn with_splash(mut self) -> Self { self.splash = true; self }
+    pub const fn with_splash(mut self) -> Self {
+        self.splash = true;
+        self
+    }
     pub const fn new(melee: Option<Attack>, ranged: Option<Ranged>) -> Self {
         Self {
             melee,
@@ -113,7 +128,8 @@ pub(super) fn hash_unit(
     health.is_some().hash(hash);
     if let Some(health) = health {
         health.current.to_bits().hash(hash);
-        health.max.to_bits().hash(hash); health.armor.to_bits().hash(hash);
+        health.max.to_bits().hash(hash);
+        health.armor.to_bits().hash(hash);
     }
 
     let attack = |a: &Attack, hash: &mut dyn Hasher| {
@@ -242,16 +258,28 @@ fn acquire_building(
 ) -> Option<(hecs::Entity, SimVec2)> {
     let mut best = None;
     for b in buildings {
-        if b.team == me.team || target.is_some_and(|t| t != b.id) { continue; }
+        if b.team == me.team || target.is_some_and(|t| t != b.id) {
+            continue;
+        }
         let max = b.max;
         let nearest = me.position.clamp(b.min, max);
         let delta = me.position - nearest;
         let far = attack.range + me.radius;
-        if delta.x.abs() > far || delta.y.abs() > far { continue; }
+        if delta.x.abs() > far || delta.y.abs() > far {
+            continue;
+        }
         let d2 = delta.length_squared();
-        let near = if attack.min_range > s!(0) { attack.min_range + me.radius } else { s!(0) };
-        if d2 > far * far || d2 < near * near { continue; }
-        if best.is_some_and(|(d, id, _)| (d, id) <= (d2, b.id)) { continue; }
+        let near = if attack.min_range > s!(0) {
+            attack.min_range + me.radius
+        } else {
+            s!(0)
+        };
+        if d2 > far * far || d2 < near * near {
+            continue;
+        }
+        if best.is_some_and(|(d, id, _)| (d, id) <= (d2, b.id)) {
+            continue;
+        }
         // Aim a fraction inside the building so the ray crosses its outermost tile.
         let inset = SimVec2::splat(s!(0.02));
         let aim = nearest.clamp(b.min + inset, max - inset);
@@ -273,23 +301,51 @@ fn choose(
     attacker: &Attacker,
     max_radius: SimScalar,
 ) -> Option<Action> {
-    let Attacker { me, weapons, target, attacking_move, .. } = attacker;
+    let Attacker {
+        me,
+        weapons,
+        target,
+        attacking_move,
+        ..
+    } = attacker;
 
     if let Some(melee) = weapons.melee {
         let target = acquire(index, map, me, &melee, s!(0), max_radius, *target)
             .map(|t| t.entity)
-            .or_else(|| acquire_building(buildings, tiles, map, me, &melee, s!(0), *target)
-                .map(|(id, _)| id));
+            .or_else(|| {
+                acquire_building(buildings, tiles, map, me, &melee, s!(0), *target)
+                    .map(|(id, _)| id)
+            });
         if let Some(target) = target {
             return Some(Action::Melee(target, melee));
         }
     }
 
-    let ranged = weapons.ranged.filter(|_| weapons.splash || *attacking_move || weapons.ranged_cooldown == 0)?;
-    let target = acquire(index, map, me, &ranged.attack, ranged.radius, max_radius, *target)
-        .map(|t| t.position)
-        .or_else(|| acquire_building(buildings, tiles, map, me, &ranged.attack, ranged.radius, *target)
-            .map(|(_, aim)| aim))?;
+    let ranged = weapons
+        .ranged
+        .filter(|_| weapons.splash || *attacking_move || weapons.ranged_cooldown == 0)?;
+    let target = acquire(
+        index,
+        map,
+        me,
+        &ranged.attack,
+        ranged.radius,
+        max_radius,
+        *target,
+    )
+    .map(|t| t.position)
+    .or_else(|| {
+        acquire_building(
+            buildings,
+            tiles,
+            map,
+            me,
+            &ranged.attack,
+            ranged.radius,
+            *target,
+        )
+        .map(|(_, aim)| aim)
+    })?;
     Some(Action::Shoot(target, ranged))
 }
 
@@ -305,24 +361,49 @@ struct Focus {
 
 impl Focus {
     fn unit(t: Target) -> Self {
-        Self { id: t.entity, point: t.position, aim: t.position, radius: t.radius, building: false }
+        Self {
+            id: t.entity,
+            point: t.position,
+            aim: t.position,
+            radius: t.radius,
+            building: false,
+        }
     }
 
     fn building(b: &BuildingTarget, pos: SimVec2) -> Self {
         let inset = SimVec2::splat(s!(0.02));
         let point = pos.clamp(b.min, b.max);
-        Self { id: b.id, point, aim: point.clamp(b.min + inset, b.max - inset), radius: s!(0), building: true }
+        Self {
+            id: b.id,
+            point,
+            aim: point.clamp(b.min + inset, b.max - inset),
+            radius: s!(0),
+            building: true,
+        }
     }
 
-    fn clear(&self, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>, from: SimVec2, radius: SimScalar) -> bool {
+    fn clear(
+        &self,
+        map: &Map,
+        tiles: &BTreeMap<usize, hecs::Entity>,
+        from: SimVec2,
+        radius: SimScalar,
+    ) -> bool {
         if self.building {
-            sweep_walls(map, tiles, from, self.aim - from, radius).is_some_and(|(_, hit)| hit == Some(self.id))
+            sweep_walls(map, tiles, from, self.aim - from, radius)
+                .is_some_and(|(_, hit)| hit == Some(self.id))
         } else {
             map.can_pass(from, self.point, radius)
         }
     }
 
-    fn visible(&self, me: &Target, vision: SimScalar, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>) -> bool {
+    fn visible(
+        &self,
+        me: &Target,
+        vision: SimScalar,
+        map: &Map,
+        tiles: &BTreeMap<usize, hecs::Entity>,
+    ) -> bool {
         me.position.distance_squared(self.point) <= vision * vision
             && self.clear(map, tiles, me.position, s!(0))
     }
@@ -331,19 +412,33 @@ impl Focus {
         let d2 = me.position.distance_squared(self.point);
         let touching = me.radius + self.radius;
         let far = attack.range + touching;
-        let near = if attack.min_range > s!(0) { attack.min_range + touching } else { s!(0) };
+        let near = if attack.min_range > s!(0) {
+            attack.min_range + touching
+        } else {
+            s!(0)
+        };
         d2 <= far * far && d2 >= near * near
     }
 
-    fn action(&self, me: &Target, weapons: &Weapons, map: &Map, tiles: &BTreeMap<usize, hecs::Entity>) -> Option<Action> {
+    fn action(
+        &self,
+        me: &Target,
+        weapons: &Weapons,
+        map: &Map,
+        tiles: &BTreeMap<usize, hecs::Entity>,
+    ) -> Option<Action> {
         if let Some(melee) = weapons.melee
-            && self.in_range(me, &melee) && self.clear(map, tiles, me.position, s!(0)) {
+            && self.in_range(me, &melee)
+            && self.clear(map, tiles, me.position, s!(0))
+        {
             return Some(Action::Melee(self.id, melee));
         }
         let ranged = weapons.ranged?;
         if self.in_range(me, &ranged.attack) && self.clear(map, tiles, me.position, ranged.radius) {
             Some(Action::Shoot(self.aim, ranged))
-        } else { None }
+        } else {
+            None
+        }
     }
 
     fn pursuit(&self, me: &Target, weapons: &Weapons, map: &Map, local: bool) -> Option<SimVec2> {
@@ -356,15 +451,28 @@ impl Focus {
         let dir = if backwards { -dir } else { dir };
         // Approach the edge of weapon range rather than the target's centre.
         // This also avoids asking for a path into a building's footprint.
-        let step = if backwards { attack.min_range + touching - distance + s!(1) }
-            else { (distance - touching - attack.range + s!(0.25)).max(s!(1)) };
+        let step = if backwards {
+            attack.min_range + touching - distance + s!(1)
+        } else {
+            (distance - touching - attack.range + s!(0.25)).max(s!(1))
+        };
         let goal = me.position + dir * step;
-        if map.can_pass(me.position, goal, me.radius) { return Some(dir); }
-        if !local && !backwards { return None; } // explicit orders have a shared flow
+        if map.can_pass(me.position, goal, me.radius) {
+            return Some(dir);
+        }
+        if !local && !backwards {
+            return None;
+        } // explicit orders have a shared flow
         // A visible target near a wall may have a blocked straight approach.
         // Try cheap local turns, without starting a flow job for every unit.
         let side = dir.perp();
-        for heading in [dir, (dir + side).normalize_or_zero(), (dir - side).normalize_or_zero(), side, -side] {
+        for heading in [
+            dir,
+            (dir + side).normalize_or_zero(),
+            (dir - side).normalize_or_zero(),
+            side,
+            -side,
+        ] {
             if map.can_pass(me.position, me.position + heading * s!(4), me.radius) {
                 return Some(heading);
             }
@@ -373,7 +481,12 @@ impl Focus {
     }
 }
 
-fn lookup_focus(id: hecs::Entity, me: &Target, targets: &[Target], buildings: &[BuildingTarget]) -> Option<Focus> {
+fn lookup_focus(
+    id: hecs::Entity,
+    me: &Target,
+    targets: &[Target],
+    buildings: &[BuildingTarget],
+) -> Option<Focus> {
     if let Ok(i) = targets.binary_search_by_key(&id, |t| t.entity) {
         return (targets[i].team != me.team).then(|| Focus::unit(targets[i]));
     }
@@ -382,25 +495,39 @@ fn lookup_focus(id: hecs::Entity, me: &Target, targets: &[Target], buildings: &[
 }
 
 /// Acquire only when no visible target is locked. Prefer units, break ties by ID.
-fn vision_target(index: &SpacialIndex<Target>, buildings: &[BuildingTarget], map: &Map,
-    tiles: &BTreeMap<usize, hecs::Entity>, attacker: &Attacker) -> Option<Focus>
-{
+fn vision_target(
+    index: &SpacialIndex<Target>,
+    buildings: &[BuildingTarget],
+    map: &Map,
+    tiles: &BTreeMap<usize, hecs::Entity>,
+    attacker: &Attacker,
+) -> Option<Focus> {
     let me = &attacker.me;
     let mut best = None;
     index.for_each_near(me.position, attacker.vision, |other| {
-        if other.team == me.team { return; }
+        if other.team == me.team {
+            return;
+        }
         let focus = Focus::unit(*other);
         let key = (me.position.distance_squared(focus.point), focus.id);
-        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) { return; }
+        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) {
+            return;
+        }
         best = Some((key, focus));
     });
-    if let Some((_, focus)) = best { return Some(focus); }
+    if let Some((_, focus)) = best {
+        return Some(focus);
+    }
     // Preserve automatic attacks on hostile buildings, but only when visible.
     for building in buildings {
-        if building.team == me.team { continue; }
+        if building.team == me.team {
+            continue;
+        }
         let focus = Focus::building(building, me.position);
         let key = (me.position.distance_squared(focus.point), focus.id);
-        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) { continue; }
+        if best.is_some_and(|(k, _)| k <= key) || !focus.visible(me, attacker.vision, map, tiles) {
+            continue;
+        }
         best = Some((key, focus));
     }
     best.map(|(_, focus)| focus)
@@ -412,30 +539,58 @@ struct Decision {
     action: Option<Action>,
 }
 
-fn decide(index: &SpacialIndex<Target>, targets: &[Target], map: &Map, buildings: &[BuildingTarget],
-    tiles: &BTreeMap<usize, hecs::Entity>, attacker: &Attacker, max_radius: SimScalar) -> Decision
-{
+fn decide(
+    index: &SpacialIndex<Target>,
+    targets: &[Target],
+    map: &Map,
+    buildings: &[BuildingTarget],
+    tiles: &BTreeMap<usize, hecs::Entity>,
+    attacker: &Attacker,
+    max_radius: SimScalar,
+) -> Decision {
     let me = &attacker.me;
     if !attacker.attacking_move {
-        return Decision { focus: None, pursuit: None, action: choose(index, map, buildings, tiles, attacker, max_radius) };
+        return Decision {
+            focus: None,
+            pursuit: None,
+            action: choose(index, map, buildings, tiles, attacker, max_radius),
+        };
     }
     if attacker.weapons.melee.is_none() && attacker.weapons.ranged.is_none() {
-        return Decision { focus: None, pursuit: None, action: None };
+        return Decision {
+            focus: None,
+            pursuit: None,
+            action: None,
+        };
     }
     let focus = if let Some(id) = attacker.target {
         // Explicit targets need not be visible and are never replaced automatically.
         lookup_focus(id, me, targets, buildings)
     } else {
-        attacker.locked.and_then(|id| lookup_focus(id, me, targets, buildings))
+        attacker
+            .locked
+            .and_then(|id| lookup_focus(id, me, targets, buildings))
             .filter(|f| f.visible(me, attacker.vision, map, tiles))
             .or_else(|| vision_target(index, buildings, map, tiles, attacker))
     };
-    let Some(focus) = focus else { return Decision { focus: None, pursuit: None, action: None }; };
+    let Some(focus) = focus else {
+        return Decision {
+            focus: None,
+            pursuit: None,
+            action: None,
+        };
+    };
     let action = focus.action(me, &attacker.weapons, map, tiles);
     let pursuit = if action.is_none() {
         focus.pursuit(me, &attacker.weapons, map, attacker.target.is_none())
-    } else { None };
-    Decision { focus: Some(focus.id), pursuit, action }
+    } else {
+        None
+    };
+    Decision {
+        focus: Some(focus.id),
+        pursuit,
+        action,
+    }
 }
 
 /// First time in `0..=ONE` (as raw Q16) that a point moving from `p` by `d`
@@ -501,7 +656,10 @@ fn sweep_walls(
             if !map.tiles.get(ivec2(x, y)).is_some_and(|t| t.blocks_shots()) {
                 continue;
             }
-            let owner = map.tiles.tile_to_index(ivec2(x, y)).and_then(|i| building_tiles.get(&i).copied());
+            let owner = map
+                .tiles
+                .tile_to_index(ivec2(x, y))
+                .and_then(|i| building_tiles.get(&i).copied());
             let min = map.tiles.tile_to_position(ivec2(x, y));
             let max = min + SimVec2::splat(TILE_SIZE);
             let wide = vec2(radius, s!(0));
@@ -529,33 +687,72 @@ pub fn splash_damage(damage: SimScalar, distance_squared: SimScalar) -> SimScala
     div(damage * reference, distance_squared.max(reference))
 }
 
-fn splash_hits(shot: &Projectile, impact: SimVec2, grid: &SpacialIndex<super::Body>, entities: &hecs::World, buildings: &[BuildingTarget], hits: &mut Vec<Hit>) {
+fn splash_hits(
+    shot: &Projectile,
+    impact: SimVec2,
+    grid: &SpacialIndex<super::Body>,
+    entities: &hecs::World,
+    buildings: &[BuildingTarget],
+    hits: &mut Vec<Hit>,
+) {
     let radius = TILE_SIZE * s!(4.24264);
     let mut nearby = Vec::new();
     grid.for_each_near(impact, radius, |body| {
         let d2 = body.position.distance_squared(impact);
-        if d2 <= radius * radius && entities.get::<&TeamMember>(body.entity).is_ok_and(|t| t.0 != shot.team)
-            && entities.satisfies::<&Health>(body.entity) {
+        if d2 <= radius * radius
+            && entities
+                .get::<&TeamMember>(body.entity)
+                .is_ok_and(|t| t.0 != shot.team)
+            && entities.satisfies::<&Health>(body.entity)
+        {
             nearby.push((body.entity, d2));
         }
     });
     nearby.sort_unstable_by_key(|(id, _)| *id);
-    for (id, d2) in nearby { hits.push(Hit { target: id, damage: splash_damage(shot.damage, d2) }); }
+    for (id, d2) in nearby {
+        hits.push(Hit {
+            target: id,
+            damage: splash_damage(shot.damage, d2),
+        });
+    }
     for b in buildings {
         let d2 = impact.distance_squared(impact.clamp(b.min, b.max));
         if b.team != shot.team && d2 <= radius * radius {
-            hits.push(Hit { target: b.id, damage: splash_damage(shot.damage, d2) });
+            hits.push(Hit {
+                target: b.id,
+                damage: splash_damage(shot.damage, d2),
+            });
         }
     }
 }
 
 impl Game {
-    pub fn attack_target_at(&self, team: hecs::Entity, point: SimVec2, reach: SimScalar) -> Option<hecs::Entity> {
+    pub fn attack_target_at(
+        &self,
+        team: hecs::Entity,
+        point: SimVec2,
+        reach: SimScalar,
+    ) -> Option<hecs::Entity> {
         let reach = reach.clamp(s!(4), s!(100));
-        self.building_sites().into_iter().find(|b| b.team != team && point.x >= b.min.x && point.y >= b.min.y && point.x < b.max().x && point.y < b.max().y)
-            .map(|b| b.id).or_else(|| {
-                self.entities.query::<(hecs::Entity, &Position, &Collider, &TeamMember, &Health)>().iter()
-                    .filter(|(_, p, c, t, _)| t.0 != team && p.0.distance_squared(point) <= c.radius.max(reach) * c.radius.max(reach))
+        self.building_sites()
+            .into_iter()
+            .find(|b| {
+                b.team != team
+                    && point.x >= b.min.x
+                    && point.y >= b.min.y
+                    && point.x < b.max().x
+                    && point.y < b.max().y
+            })
+            .map(|b| b.id)
+            .or_else(|| {
+                self.entities
+                    .query::<(hecs::Entity, &Position, &Collider, &TeamMember, &Health)>()
+                    .iter()
+                    .filter(|(_, p, c, t, _)| {
+                        t.0 != team
+                            && p.0.distance_squared(point)
+                                <= c.radius.max(reach) * c.radius.max(reach)
+                    })
                     .min_by_key(|(id, p, ..)| (p.0.distance_squared(point), *id))
                     .map(|(id, ..)| id)
             })
@@ -565,8 +762,13 @@ impl Game {
         if let Some(b) = super::building::building_site(&self.entities, target) {
             return Some((b.team, (b.min + b.max()) / s!(2)));
         }
-        if !self.entities.satisfies::<(&super::Unit, &Health)>(target) { return None; }
-        Some((self.entities.get::<&TeamMember>(target).ok()?.0, self.entities.get::<&Position>(target).ok()?.0))
+        if !self.entities.satisfies::<(&super::Unit, &Health)>(target) {
+            return None;
+        }
+        Some((
+            self.entities.get::<&TeamMember>(target).ok()?.0,
+            self.entities.get::<&Position>(target).ok()?.0,
+        ))
     }
 
     pub fn projectiles(&self) -> &[Projectile] {
@@ -589,19 +791,28 @@ impl Game {
             .collect();
         targets.sort_unstable_by_key(|t| t.entity);
         let max_radius = targets.iter().map(|t| t.radius).max().unwrap_or_default();
-        let eliminated: BTreeSet<_> = self.entities.query::<(hecs::Entity, &super::Eliminated)>().iter().map(|(id, _)| id).collect();
-        self.combat_state.target_grid.rebuild(targets.iter().copied());
+        let eliminated: BTreeSet<_> = self
+            .entities
+            .query::<(hecs::Entity, &super::Eliminated)>()
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
+        self.combat_state
+            .target_grid
+            .rebuild(targets.iter().copied());
         let mut attackers = Vec::new();
-        for (entity, pos, col, team, weapons, tasks, rotation, vision) in self.entities.query_mut::<(
-            hecs::Entity,
-            &Position,
-            &Collider,
-            &TeamMember,
-            &mut Weapons,
-            &mut Tasks,
-            &mut super::Rotation,
-            &super::VisionRange,
-        )>() {
+        for (entity, pos, col, team, weapons, tasks, rotation, vision) in
+            self.entities.query_mut::<(
+                hecs::Entity,
+                &Position,
+                &Collider,
+                &TeamMember,
+                &mut Weapons,
+                &mut Tasks,
+                &mut super::Rotation,
+                &super::VisionRange,
+            )>()
+        {
             weapons.melee_cooldown = weapons.melee_cooldown.saturating_sub(1);
             weapons.ranged_cooldown = weapons.ranged_cooldown.saturating_sub(1);
 
@@ -609,7 +820,10 @@ impl Game {
             let holding = tasks
                 .active_post()
                 .is_some_and(|post| post.phase == PostPhase::Hold);
-            let order = tasks.queue.front().and_then(|id| self.navigation.orders.get(id));
+            let order = tasks
+                .queue
+                .front()
+                .and_then(|id| self.navigation.orders.get(id));
             let attack = order.is_some_and(|o| o._attack);
             let locked = tasks.combat_target;
             tasks.clear_combat();
@@ -633,27 +847,51 @@ impl Game {
         attackers.sort_unstable_by_key(|a| a.me.entity);
 
         // targeting only reads, and collect keeps the order
-        let buildings: Vec<_> = self.building_sites().into_iter().map(|b| BuildingTarget {
-            id: b.id, team: b.team, min: b.min, max: b.max(),
-        }).collect();
-        let (index, map, tiles) = (&self.combat_state.target_grid, &self.map, &self.navigation.building_tiles);
+        let buildings: Vec<_> = self
+            .building_sites()
+            .into_iter()
+            .map(|b| BuildingTarget {
+                id: b.id,
+                team: b.team,
+                min: b.min,
+                max: b.max(),
+            })
+            .collect();
+        let (index, map, tiles) = (
+            &self.combat_state.target_grid,
+            &self.map,
+            &self.navigation.building_tiles,
+        );
         let decisions: Vec<Decision> = attackers
             .par_iter()
-            .map(|attacker| decide(index, &targets, map, &buildings, tiles, attacker, max_radius))
+            .map(|attacker| {
+                decide(
+                    index, &targets, map, &buildings, tiles, attacker, max_radius,
+                )
+            })
             .collect();
 
         let mut hits = Vec::new();
         for (attacker, decision) in attackers.iter().zip(decisions) {
-            if decision.focus.is_none() && decision.action.is_none() { continue; }
+            if decision.focus.is_none() && decision.action.is_none() {
+                continue;
+            }
             let me = attacker.me;
-            let (weapons, tasks, rotation) = self.entities.query_one_mut::<(&mut Weapons, &mut Tasks, &mut super::Rotation)>(me.entity).expect("attacker weapons");
+            let (weapons, tasks, rotation) = self
+                .entities
+                .query_one_mut::<(&mut Weapons, &mut Tasks, &mut super::Rotation)>(me.entity)
+                .expect("attacker weapons");
             tasks.combat_target = decision.focus;
             tasks.pursuit = decision.pursuit;
             tasks.engaged = attacker.attacking_move && decision.action.is_some();
-            let Some(action) = decision.action else { continue };
+            let Some(action) = decision.action else {
+                continue;
+            };
             match action {
                 Action::Melee(target, attack) => {
-                    if weapons.melee_cooldown != 0 { continue; }
+                    if weapons.melee_cooldown != 0 {
+                        continue;
+                    }
                     weapons.melee_cooldown = attack.reload;
                     hits.push(Hit {
                         target,
@@ -664,9 +902,13 @@ impl Game {
                     if weapons.splash {
                         let aim = (at - me.position).normalize_or_zero();
                         rotation.aim = Some(aim);
-                        if rotation.forward.dot(aim) < s!(0.999) { continue; }
+                        if rotation.forward.dot(aim) < s!(0.999) {
+                            continue;
+                        }
                     }
-                    if weapons.ranged_cooldown != 0 { continue; }
+                    if weapons.ranged_cooldown != 0 {
+                        continue;
+                    }
                     weapons.ranged_cooldown = ranged.attack.reload;
                     let mut direction = (at - me.position).normalize_or_zero();
                     if direction == SimVec2::ZERO {
@@ -689,35 +931,65 @@ impl Game {
         // Towers are fixed defenses. Fire directly at the nearest visible
         // hostile unit from the edge of the footprint (no projectile in own wall).
         for b in self.building_sites() {
-            if b.construction != 0 || eliminated.contains(&b.team) { continue; }
-            let Some(attack) = (Building { kind: b.kind }).building_type().stats().direct_attack else { continue };
+            if b.construction != 0 || eliminated.contains(&b.team) {
+                continue;
+            }
+            let Some(attack) = (Building { kind: b.kind })
+                .building_type()
+                .stats()
+                .direct_attack
+            else {
+                continue;
+            };
             let (grid, map) = (&self.combat_state.target_grid, &self.map);
-            let cd = self.entities.query_one_mut::<&mut super::building::TowerCooldown>(b.id).unwrap();
+            let cd = self
+                .entities
+                .query_one_mut::<&mut super::building::TowerCooldown>(b.id)
+                .unwrap();
             cd.0 = cd.0.saturating_sub(1);
-            if cd.0 != 0 { continue; }
+            if cd.0 != 0 {
+                continue;
+            }
             let center = (b.min + b.max()) / s!(2);
             let max = b.max();
             let mut best = None;
             grid.for_each_near(center, attack.range + b.size + max_radius, |other| {
-                if other.team == b.team || eliminated.contains(&other.team) { return; }
+                if other.team == b.team || eliminated.contains(&other.team) {
+                    return;
+                }
                 let edge = other.position.clamp(b.min, max);
                 let delta = other.position - edge;
                 let d2 = delta.length_squared();
                 let reach = attack.range + other.radius;
-                if d2 < attack.min_range * attack.min_range || d2 > reach * reach || best.is_some_and(|candidate| candidate <= (d2, other.entity)) { return; }
+                if d2 < attack.min_range * attack.min_range
+                    || d2 > reach * reach
+                    || best.is_some_and(|candidate| candidate <= (d2, other.entity))
+                {
+                    return;
+                }
                 let from = edge + delta.normalize_or_zero() * s!(0.1);
-                if map.can_shoot(from, other.position) { best = Some((d2, other.entity)); }
+                if map.can_shoot(from, other.position) {
+                    best = Some((d2, other.entity));
+                }
             });
             if let Some((_, target)) = best {
                 cd.0 = attack.reload;
-                hits.push(Hit { target, damage: attack.damage });
+                hits.push(Hit {
+                    target,
+                    damage: attack.damage,
+                });
             }
         }
         self.move_projectiles(max_radius, &buildings, &mut hits);
         self.apply_hits(hits);
     }
 
-    fn move_projectiles(&mut self, max_radius: SimScalar, buildings: &[BuildingTarget], hits: &mut Vec<Hit>) {
+    fn move_projectiles(
+        &mut self,
+        max_radius: SimScalar,
+        buildings: &[BuildingTarget],
+        hits: &mut Vec<Hit>,
+    ) {
         let (grid, map, entities) = (&self.physics.spacial_grid, &self.map, &self.entities);
         let building_tiles = &self.navigation.building_tiles;
         let border = self.map_border;
@@ -754,20 +1026,40 @@ impl Game {
                 && wall.is_none_or(|(w, _)| t < w)
             {
                 if shot.splash {
-                    splash_hits(shot, shot.position + step * SimScalar::from_bits(t), grid, entities, buildings, hits);
+                    splash_hits(
+                        shot,
+                        shot.position + step * SimScalar::from_bits(t),
+                        grid,
+                        entities,
+                        buildings,
+                        hits,
+                    );
                 } else {
-                    hits.push(Hit { target: target, damage: shot.damage });
+                    hits.push(Hit {
+                        target: target,
+                        damage: shot.damage,
+                    });
                 }
                 return false;
             }
             if let Some((t, owner)) = wall {
                 if shot.splash {
-                    splash_hits(shot, shot.position + step * SimScalar::from_bits(t), grid, entities, buildings, hits);
+                    splash_hits(
+                        shot,
+                        shot.position + step * SimScalar::from_bits(t),
+                        grid,
+                        entities,
+                        buildings,
+                        hits,
+                    );
                 } else if let Some(id) = owner
                     && let Ok(i) = buildings.binary_search_by_key(&id, |b| b.id)
                     && buildings[i].team != shot.team
                 {
-                    hits.push(Hit { target: id, damage: shot.damage });
+                    hits.push(Hit {
+                        target: id,
+                        damage: shot.damage,
+                    });
                 }
                 return false;
             }

@@ -23,12 +23,18 @@ impl EconomyTerrain {
 
     fn edges(&mut self, map: &Map, i: usize) -> u16 {
         let entry = &mut self.0[i];
-        if *entry & COMPUTED != 0 { return *entry; }
+        if *entry & COMPUTED != 0 {
+            return *entry;
+        }
         let tile = map.tiles.index_to_tile(i);
         let mut edges = COMPUTED;
         for (k, (d, _)) in NEIGHBORS.iter().enumerate() {
-            if map.is_wall(tile + *d) { edges |= NEAR_WALL; }
-            if map.can_step(tile, *d) { edges |= 1 << k; }
+            if map.is_wall(tile + *d) {
+                edges |= NEAR_WALL;
+            }
+            if map.can_step(tile, *d) {
+                edges |= 1 << k;
+            }
         }
         *entry = edges;
         edges
@@ -44,7 +50,10 @@ pub(crate) struct EconomicField {
 
 impl EconomicField {
     fn new(map: &Map) -> Self {
-        Self { directions: vec![0; map.tiles.get_tile_count()], digest: 0xcbf29ce484222325 }
+        Self {
+            directions: vec![0; map.tiles.get_tile_count()],
+            digest: 0xcbf29ce484222325,
+        }
     }
 
     fn settle(&mut self, i: usize) {
@@ -57,7 +66,9 @@ impl EconomicField {
         self.digest = self.digest.wrapping_mul(0x100000001b3);
     }
 
-    pub(crate) fn digest(&self) -> u64 { self.digest }
+    pub(crate) fn digest(&self) -> u64 {
+        self.digest
+    }
 
     fn direction(&self, map: &Map, tile: TileVec2) -> Option<u8> {
         let code = self.directions[map.tiles.tile_to_index(tile)?];
@@ -74,14 +85,20 @@ impl EconomicField {
         let mut candidates = [center(start); LOOKAHEAD + 1];
         let mut len = 1;
         for _ in 0..LOOKAHEAD {
-            if code == GOAL { break; }
+            if code == GOAL {
+                break;
+            }
             tile = tile + NEIGHBORS[usize::from(code - 1)].0;
             candidates[len] = center(tile);
             len += 1;
             code = self.direction(map, tile).expect("settled predecessor");
         }
         for &target in candidates[..len].iter().rev() {
-            if map.can_pass(pos, target, radius) && (target == candidates[0] || target == candidates[1.min(len-1)] || !map.crosses_pond(pos, target)) {
+            if map.can_pass(pos, target, radius)
+                && (target == candidates[0]
+                    || target == candidates[1.min(len - 1)]
+                    || !map.crosses_pond(pos, target))
+            {
                 return Some((target - pos).normalize_or_zero());
             }
         }
@@ -108,10 +125,14 @@ impl EconomicSearch {
             field: EconomicField::new(map),
             costs: vec![u32::MAX; map.tiles.get_tile_count()],
             buckets: std::array::from_fn(|_| VecDeque::new()),
-            cursor: 0, queued: 0, pops: 0,
+            cursor: 0,
+            queued: 0,
+            pops: 0,
         };
         for &i in seeds {
-            if !map.tiles[i].pathable() || search.costs[i] == 0 { continue; }
+            if !map.tiles[i].pathable() || search.costs[i] == 0 {
+                continue;
+            }
             search.costs[i] = 0;
             search.field.directions[i] = GOAL;
             search.push(0, i);
@@ -124,27 +145,37 @@ impl EconomicSearch {
         self.queued += 1;
     }
 
-    pub(crate) fn done(&self) -> bool { self.queued == 0 }
+    pub(crate) fn done(&self) -> bool {
+        self.queued == 0
+    }
 
     /// Counts all queue pops, including stale entries. Each live pop performs
     /// at most eight relaxations. Results are published only on simulation ticks.
     pub(crate) fn advance(&mut self, map: &Map, terrain: &mut EconomyTerrain, budget: usize) {
         for _ in 0..budget {
-            if self.done() { break; }
+            if self.done() {
+                break;
+            }
             while self.buckets[self.cursor as usize % BUCKETS].is_empty() {
                 self.cursor += 1;
             }
-            let (c, i) = self.buckets[self.cursor as usize % BUCKETS].pop_front().unwrap();
+            let (c, i) = self.buckets[self.cursor as usize % BUCKETS]
+                .pop_front()
+                .unwrap();
             debug_assert_eq!(c, self.cursor);
             self.queued -= 1;
             self.pops += 1;
-            if c != self.costs[i] { continue; }
+            if c != self.costs[i] {
+                continue;
+            }
             self.field.settle(i);
             let edges = terrain.edges(map, i);
             let wall = if edges & NEAR_WALL != 0 { WALL_COST } else { 0 };
             let tile = map.tiles.index_to_tile(i);
             for (k, (d, step)) in NEIGHBORS.iter().enumerate() {
-                if edges & (1 << k) == 0 { continue; }
+                if edges & (1 << k) == 0 {
+                    continue;
+                }
                 let n = map.tiles.tile_to_index(tile + *d).expect("terrain edge");
                 let total = c + *step * map.tiles[i].cost_multiplier() + wall;
                 if total < self.costs[n] {
@@ -166,37 +197,65 @@ mod tests {
     #[test]
     fn bucket_search_matches_heap_dijkstra_and_budget() {
         let mut map = Map::new(SimVec2::from_ints(320, 320));
-        map.fill_rect(SimVec2::from_ints(144, 0), SimVec2::from_ints(160, 256), Tile::Wall);
-        let seeds = [map.tiles.tile_to_index(ivec2(5, 5)).unwrap(),
-            map.tiles.tile_to_index(ivec2(30, 30)).unwrap()];
+        map.fill_rect(
+            SimVec2::from_ints(144, 0),
+            SimVec2::from_ints(160, 256),
+            Tile::Wall,
+        );
+        let seeds = [
+            map.tiles.tile_to_index(ivec2(5, 5)).unwrap(),
+            map.tiles.tile_to_index(ivec2(30, 30)).unwrap(),
+        ];
         let mut terrain = EconomyTerrain::new(&map);
         let mut search = EconomicSearch::new(&map, &seeds);
         search.advance(&map, &mut terrain, 15);
         assert_eq!(search.pops, 15);
         assert!(!search.done());
-        while !search.done() { search.advance(&map, &mut terrain, 17); }
+        while !search.done() {
+            search.advance(&map, &mut terrain, 17);
+        }
 
         let mut expected = vec![u32::MAX; map.tiles.get_tile_count()];
         let mut heap = BinaryHeap::new();
-        for i in seeds { expected[i] = 0; heap.push(Reverse((0, i))); }
+        for i in seeds {
+            expected[i] = 0;
+            heap.push(Reverse((0, i)));
+        }
         while let Some(Reverse((c, i))) = heap.pop() {
-            if c != expected[i] { continue; }
+            if c != expected[i] {
+                continue;
+            }
             let tile = map.tiles.index_to_tile(i);
-            let wall = if NEIGHBORS.iter().any(|(d, _)| map.is_wall(tile + *d)) { WALL_COST } else { 0 };
+            let wall = if NEIGHBORS.iter().any(|(d, _)| map.is_wall(tile + *d)) {
+                WALL_COST
+            } else {
+                0
+            };
             for (d, step) in NEIGHBORS {
-                if !map.can_step(tile, d) { continue; }
+                if !map.can_step(tile, d) {
+                    continue;
+                }
                 let n = map.tiles.tile_to_index(tile + d).unwrap();
                 let total = c + step * map.tiles[i].cost_multiplier() + wall;
-                if total < expected[n] { expected[n] = total; heap.push(Reverse((total, n))); }
+                if total < expected[n] {
+                    expected[n] = total;
+                    heap.push(Reverse((total, n)));
+                }
             }
         }
         assert_eq!(search.costs, expected);
         for (i, &cost) in expected.iter().enumerate() {
             let code = search.field.directions[i];
-            if cost == u32::MAX { assert_eq!(code, 0); continue; }
+            if cost == u32::MAX {
+                assert_eq!(code, 0);
+                continue;
+            }
             assert_ne!(code & SETTLED, 0);
             let code = code & !SETTLED;
-            if code == GOAL { assert_eq!(cost, 0); continue; }
+            if code == GOAL {
+                assert_eq!(cost, 0);
+                continue;
+            }
             let parent = map.tiles.index_to_tile(i) + NEIGHBORS[usize::from(code - 1)].0;
             assert!(expected[map.tiles.tile_to_index(parent).unwrap()] < cost);
         }

@@ -412,13 +412,19 @@ fn replay_matches_across_architectures() {
 
     eprintln!("{ARCH}-{OS} {profile} replay digest: {digest:016x}");
     eprintln!("per-tick hashes: {}", path.display());
-    let expected = std::env::var("PERCZAKIUM_REPLAY_DIGEST").ok()
+    let expected = std::env::var("PERCZAKIUM_REPLAY_DIGEST")
+        .ok()
         .map(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).expect("hex replay digest"))
         .or(REPLAY_DIGEST);
     if let Some(expected) = expected {
-        assert_eq!(digest, expected, "replay differs from the recorded one: got {digest:#018x}");
+        assert_eq!(
+            digest, expected,
+            "replay differs from the recorded one: got {digest:#018x}"
+        );
     } else {
-        eprintln!("No approved gameplay-5 golden digest yet; compare the exported hashes on a second machine.");
+        eprintln!(
+            "No approved gameplay-5 golden digest yet; compare the exported hashes on a second machine."
+        );
         assert_eq!(hashes, scripted_run(), "local replay differs");
     }
 }
@@ -800,13 +806,21 @@ fn game_profilers_are_lazy_and_reusable_after_drain() {
     assert!(game.take_profilers().is_empty());
     let mut calls = 0;
     let team = measure!(game, spawn_team());
-    let unit = measure!(game, spawn_unit({
-        calls += 1;
-        SimVec2::from_ints(16, 16)
-    }, TeamMember(team)));
+    let unit = measure!(
+        game,
+        spawn_unit(
+            {
+                calls += 1;
+                SimVec2::from_ints(16, 16)
+            },
+            TeamMember(team)
+        )
+    );
     assert_eq!(calls, 1);
     assert!(game.entities.contains(unit));
-    for _ in 0..2 { game.update(); }
+    for _ in 0..2 {
+        game.update();
+    }
     let before = game.state_hash();
     let profiles = game.take_profilers();
     assert_eq!(game.state_hash(), before);

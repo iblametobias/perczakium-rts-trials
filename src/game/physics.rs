@@ -110,7 +110,13 @@ impl Game {
             .par_bridge()
             .for_each(|batch| {
                 for (this, pos, vel, mass, thrust, drag, col, tasks, rotation) in batch {
-                    let terrain_drag = if map.tiles.get(map.tiles.position_to_tile(pos.0)) == Some(&crate::map::Tile::Pond) { s!(10) } else { s!(1) };
+                    let terrain_drag = if map.tiles.get(map.tiles.position_to_tile(pos.0))
+                        == Some(&crate::map::Tile::Pond)
+                    {
+                        s!(10)
+                    } else {
+                        s!(1)
+                    };
                     let group = tasks.active_post().map(|post| post.order);
                     if let Some(active) = tasks.active_post().copied()
                         && let Some(post) = &mut tasks.post
@@ -126,11 +132,22 @@ impl Game {
                         _ if tasks.pursuit.is_some() => tasks.pursuit.unwrap(),
                         _ if tasks.hold.is_some() => {
                             let target = tasks.hold.unwrap();
-                            if pos.0.distance_squared(target) <= s!(0.25) { SimVec2::ZERO }
-                            else if map.can_pass(pos.0, target, col.radius) { ((target - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1)) }
-                            else { SimVec2::ZERO }
-                        },
-                        _ if tasks.economy.is_some() => economic.steer(tasks.economy.unwrap(), map, pos.0, col.radius, deposits, world),
+                            if pos.0.distance_squared(target) <= s!(0.25) {
+                                SimVec2::ZERO
+                            } else if map.can_pass(pos.0, target, col.radius) {
+                                ((target - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1))
+                            } else {
+                                SimVec2::ZERO
+                            }
+                        }
+                        _ if tasks.economy.is_some() => economic.steer(
+                            tasks.economy.unwrap(),
+                            map,
+                            pos.0,
+                            col.radius,
+                            deposits,
+                            world,
+                        ),
                         Some(post) if post.phase == PostPhase::Hold => SimVec2::ZERO,
                         Some(post) if post.phase == PostPhase::Seek => {
                             ((post.position - pos.0) / POST_SLOW_RADIUS).clamp_length_max(s!(1.0))
@@ -153,11 +170,12 @@ impl Game {
                         }),
                     };
 
-                    let docking = !tasks.engaged && post.is_some_and(|post| {
-                        post.phase != PostPhase::Travel
-                            && pos.0.distance_squared(post.position)
-                                <= POST_DOCK_RADIUS * POST_DOCK_RADIUS
-                    });
+                    let docking = !tasks.engaged
+                        && post.is_some_and(|post| {
+                            post.phase != PostPhase::Travel
+                                && pos.0.distance_squared(post.position)
+                                    <= POST_DOCK_RADIUS * POST_DOCK_RADIUS
+                        });
 
                     let (avoid, blockers) = avoidance(
                         grid,
@@ -178,20 +196,26 @@ impl Game {
                         && avoid == SimVec2::ZERO
                     {
                         let offset = post.position - pos.0;
-                        if offset == SimVec2::ZERO { vel.0 = SimVec2::ZERO; continue; }
+                        if offset == SimVec2::ZERO {
+                            vel.0 = SimVec2::ZERO;
+                            continue;
+                        }
                         let distance = offset.length();
                         let speed = distance
                             .strict_mul(POST_DOCK_GAIN)
-                            .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED) / terrain_drag;
+                            .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED)
+                            / terrain_drag;
                         let heading = offset.normalize_or_zero();
                         rotation.turn(offset);
                         // Docking is a precise manoeuvre: turn in place before driving.
-                        if rotation.forward != heading && rotation.forward.dot(heading) < s!(0.999) {
+                        if rotation.forward != heading && rotation.forward.dot(heading) < s!(0.999)
+                        {
                             vel.0 = SimVec2::ZERO;
                             continue;
                         }
                         let current = vel.0.dot(rotation.forward).max(s!(0));
-                        let speed = current + (speed - current).clamp(-POST_DOCK_ACCEL * dt, POST_DOCK_ACCEL * dt);
+                        let speed = current
+                            + (speed - current).clamp(-POST_DOCK_ACCEL * dt, POST_DOCK_ACCEL * dt);
                         if distance <= speed * dt {
                             pos.0 = post.position;
                             vel.0 = SimVec2::ZERO;
@@ -203,7 +227,14 @@ impl Game {
                     }
 
                     let speed = div(thrust.0, drag.0);
-                    let pace = if tasks.combat_target.is_some() { speed } else { tasks.following.and_then(|id| orders.get(&id)).map_or(speed, |o| o.pace.min(speed)) };
+                    let pace = if tasks.combat_target.is_some() {
+                        speed
+                    } else {
+                        tasks
+                            .following
+                            .and_then(|id| orders.get(&id))
+                            .map_or(speed, |o| o.pace.min(speed))
+                    };
                     let task = task * div(pace, speed)
                         / s!(1.0).strict_add(
                             BLOCKED_BACKOFF.strict_mul(SimScalar::strict_from_num(blockers)),
@@ -216,12 +247,12 @@ impl Game {
                     vel.0 = rotation.forward * vel.0.dot(rotation.forward).max(s!(0));
                     if terrain_drag > s!(1) {
                         // Implicit drag avoids oscillation when resistance is tenfold.
-                        let decay=s!(1)+drag.0*terrain_drag/mass.0*dt;
-                        vel.0=(vel.0+drive*thrust.0/mass.0*dt)/decay;
-                        vel.0=vel.0.clamp_length_max(speed/terrain_drag);
+                        let decay = s!(1) + drag.0 * terrain_drag / mass.0 * dt;
+                        vel.0 = (vel.0 + drive * thrust.0 / mass.0 * dt) / decay;
+                        vel.0 = vel.0.clamp_length_max(speed / terrain_drag);
                     } else {
-                        let force=drive*thrust.0-vel.0*drag.0;
-                        vel.0+=force/mass.0*dt;
+                        let force = drive * thrust.0 - vel.0 * drag.0;
+                        vel.0 += force / mass.0 * dt;
                     }
                     pos.0 += vel.0 * dt;
                 }
@@ -271,7 +302,12 @@ impl Game {
 
         for _ in 0..COLLISION_ITERATIONS {
             let values = self.physics.spacial_grid.values_mut();
-            for (i, j) in self.physics.pairs.iter().map(|&(i, j)| (i as usize, j as usize)) {
+            for (i, j) in self
+                .physics
+                .pairs
+                .iter()
+                .map(|&(i, j)| (i as usize, j as usize))
+            {
                 let (l, r) = values.split_at_mut(j);
                 Self::solve_pair(&mut l[i], &mut r[0]);
             }

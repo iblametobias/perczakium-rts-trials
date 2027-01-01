@@ -151,7 +151,11 @@ pub(super) fn assign(
     for rank in ranks {
         let (row, behind) = rest.split_at_mut(rank.len().min(rest.len()));
         row.sort_unstable_by_key(|&(unit, p, _)| (p.dot(side), unit));
-        posts.extend(row.iter().zip(rank).map(|(&(unit, _, _), &slot)| (unit, slot)));
+        posts.extend(
+            row.iter()
+                .zip(rank)
+                .map(|(&(unit, _, _), &slot)| (unit, slot)),
+        );
         rest = behind;
     }
 

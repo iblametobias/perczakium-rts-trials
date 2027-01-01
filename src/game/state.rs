@@ -1,8 +1,14 @@
 //! Persistent subsystem state. Entity components remain in the shared World.
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use super::{
+    Body, Command, OrderId, Projectile, ResourceDeposit,
+    combat::{TARGET_CELL_SIZE, Target},
+    economy_flow::EconomicNavigation,
+    flow::FlowBatch,
+    orders::Order,
+    physics::GRID_CELL_SIZE,
+};
 use crate::{map::FlowField, sim_math::SimVec2, spatial_index::SpacialIndex};
-use super::{Body, Command, OrderId, Projectile, ResourceDeposit, combat::{Target, TARGET_CELL_SIZE},
-    economy_flow::EconomicNavigation, flow::FlowBatch, orders::Order, physics::GRID_CELL_SIZE};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 #[derive(Default)]
 pub(super) struct Navigation {
@@ -26,7 +32,10 @@ pub(super) struct PhysicsState {
 }
 impl PhysicsState {
     pub(super) fn new(border: SimVec2) -> Self {
-        Self { spacial_grid: SpacialIndex::new(border, GRID_CELL_SIZE), pairs: Vec::new() }
+        Self {
+            spacial_grid: SpacialIndex::new(border, GRID_CELL_SIZE),
+            pairs: Vec::new(),
+        }
     }
 }
 
@@ -36,7 +45,10 @@ pub(super) struct CombatState {
 }
 impl CombatState {
     pub(super) fn new(border: SimVec2) -> Self {
-        Self { target_grid: SpacialIndex::new(border, TARGET_CELL_SIZE), projectiles: Vec::new() }
+        Self {
+            target_grid: SpacialIndex::new(border, TARGET_CELL_SIZE),
+            projectiles: Vec::new(),
+        }
     }
 }
 

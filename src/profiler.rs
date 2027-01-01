@@ -14,7 +14,9 @@ impl Profiler {
         }
     }
 
-    pub fn sample_count(&self) -> usize { self.tick_times.len() }
+    pub fn sample_count(&self) -> usize {
+        self.tick_times.len()
+    }
 
     pub fn latest(&self) -> Duration {
         self.tick_times.last().copied().unwrap_or_default()

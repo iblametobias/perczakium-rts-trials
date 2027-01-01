@@ -69,7 +69,10 @@ impl Client {
             match ServerMessage::decode(&bytes).ok_or("malformed server message")? {
                 ServerMessage::Start(start) => {
                     if start.ruleset != crate::game::stats().fingerprint {
-                        return Err("server and client unit stats differ; use the same data/units.json".into());
+                        return Err(
+                            "server and client unit stats differ; use the same data/units.json"
+                                .into(),
+                        );
                     }
                     self.start = Some(start);
                 }
@@ -154,9 +157,7 @@ fn ignore_transient(result: Result<(), NetcodeTransportError>) -> Result<(), Str
         Err(NetcodeTransportError::IO(error))
             if matches!(
                 error.kind(),
-                ErrorKind::WouldBlock
-                    | ErrorKind::NetworkUnreachable
-                    | ErrorKind::HostUnreachable
+                ErrorKind::WouldBlock | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
             ) =>
         {
             Ok(())
@@ -167,26 +168,38 @@ fn ignore_transient(result: Result<(), NetcodeTransportError>) -> Result<(), Str
 
 /// Drops whatever a player may not command. Every peer does this on the same state.
 pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) -> Option<Command> {
-    if game.match_finished() { return None; }
+    if game.match_finished() {
+        return None;
+    }
     match &mut command {
-        Command::Order { units, .. } | Command::AttackMove { units, .. } | Command::AttackTarget { units, .. } | Command::ClearOrders { units } | Command::HoldPosition { units } | Command::Patrol { units, .. } => {
+        Command::Order { units, .. }
+        | Command::AttackMove { units, .. }
+        | Command::AttackTarget { units, .. }
+        | Command::ClearOrders { units }
+        | Command::HoldPosition { units }
+        | Command::Patrol { units, .. } => {
             units.retain(|&unit| {
-                game.entities.satisfies::<&crate::game::Unit>(unit) && game.entities
-                    .get::<&TeamMember>(unit)
-                    .is_ok_and(|member| member.0 == team)
+                game.entities.satisfies::<&crate::game::Unit>(unit)
+                    && game
+                        .entities
+                        .get::<&TeamMember>(unit)
+                        .is_ok_and(|member| member.0 == team)
             });
         }
         Command::PlaceBuilding { team: target, .. }
         | Command::QueueBuildingTask { team: target, .. }
         | Command::QueueBuildingTasks { team: target, .. }
         | Command::CancelBuildingTasks { team: target, .. }
-        | Command::Rally { team: target, .. } | Command::DeleteBuildings { team: target, .. } => {
+        | Command::Rally { team: target, .. }
+        | Command::DeleteBuildings { team: target, .. } => {
             if *target != team {
                 return None;
             }
         }
         // Debug commands are never legal in multiplayer.
-        Command::SetTile { .. } | Command::SetTeamTask { .. } | Command::ClearTeamTask { .. } => return None,
+        Command::SetTile { .. } | Command::SetTeamTask { .. } | Command::ClearTeamTask { .. } => {
+            return None;
+        }
     }
     Some(command)
 }

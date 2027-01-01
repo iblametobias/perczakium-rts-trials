@@ -39,9 +39,15 @@ pub enum Tile {
 impl Tile {
     #[allow(non_upper_case_globals)]
     pub const Wall: Self = Self::Mountain;
-    pub fn pathable(self) -> bool { matches!(self, Self::Open | Self::Pond) }
-    pub fn blocks_shots(self) -> bool { matches!(self, Self::Mountain | Self::Rocky) }
-    pub fn cost_multiplier(self) -> u32 { if self == Self::Pond { 10 } else { 1 } }
+    pub fn pathable(self) -> bool {
+        matches!(self, Self::Open | Self::Pond)
+    }
+    pub fn blocks_shots(self) -> bool {
+        matches!(self, Self::Mountain | Self::Rocky)
+    }
+    pub fn cost_multiplier(self) -> u32 {
+        if self == Self::Pond { 10 } else { 1 }
+    }
 }
 
 #[derive(Clone)]
@@ -91,7 +97,8 @@ impl Map {
 
     /// Diagonal steps are not allowed to cut wall corners
     pub(crate) fn can_step(&self, from: TileVec2, d: TileVec2) -> bool {
-        self.is_open(from) && self.is_open(from + d)
+        self.is_open(from)
+            && self.is_open(from + d)
             && (d.x == 0
                 || d.y == 0
                 || (self.is_open(from + ivec2(d.x, 0)) && self.is_open(from + ivec2(0, d.y))))
@@ -102,7 +109,13 @@ impl Map {
     fn clear_line(&self, a: SimVec2, b: SimVec2, penalty: &[u32], budget: u32, shot: bool) -> bool {
         // Compare exact rational crossing times instead of using reciprocal
         // floats (which relied on infinity for horizontal/vertical rays).
-        let clear = |t| if shot { self.tiles.get(t).is_some_and(|v| !v.blocks_shots()) } else { self.is_open(t) };
+        let clear = |t| {
+            if shot {
+                self.tiles.get(t).is_some_and(|v| !v.blocks_shots())
+            } else {
+                self.is_open(t)
+            }
+        };
         let mut tile = self.tiles.position_to_tile(a);
         let end = self.tiles.position_to_tile(b);
         let (ax, ay) = (i128::from(a.x.to_bits()), i128::from(a.y.to_bits()));
@@ -145,12 +158,18 @@ impl Map {
         self.clear_line(a, b, &[], 0, false)
     }
 
-    pub fn can_shoot(&self, a: SimVec2, b: SimVec2) -> bool { self.clear_line(a, b, &[], 0, true) }
+    pub fn can_shoot(&self, a: SimVec2, b: SimVec2) -> bool {
+        self.clear_line(a, b, &[], 0, true)
+    }
 
     pub(crate) fn crosses_pond(&self, a: SimVec2, b: SimVec2) -> bool {
-        let delta = b-a;
+        let delta = b - a;
         let steps = ((delta.length() / (TILE_SIZE / s!(2))).to_num::<u32>()).max(1);
-        (0..=steps).any(|i| self.tiles.get(self.tiles.position_to_tile(a + delta * (SimScalar::strict_from_num(i) / SimScalar::strict_from_num(steps)))) == Some(&Tile::Pond))
+        (0..=steps).any(|i| {
+            self.tiles.get(self.tiles.position_to_tile(
+                a + delta * (SimScalar::strict_from_num(i) / SimScalar::strict_from_num(steps)),
+            )) == Some(&Tile::Pond)
+        })
     }
 
     /// Extra cost of each tile, from the crowd around it and from nearby walls
@@ -171,7 +190,9 @@ impl Map {
                     }
                 }
 
-                (crowd.saturating_mul(params.cost) / (9 * LOAD_SCALE)).min(params.max_cost) + wall + 10 * (self.tiles[i].cost_multiplier() - 1)
+                (crowd.saturating_mul(params.cost) / (9 * LOAD_SCALE)).min(params.max_cost)
+                    + wall
+                    + 10 * (self.tiles[i].cost_multiplier() - 1)
             })
             .collect()
     }
@@ -310,7 +331,13 @@ impl FlowField {
     }
 
     /// Larger units retain safe clearances when pulling shortcuts.
-    pub(crate) fn with_crowd_clearance(map: &Map, goal: SimVec2, load: &[u32], crowd: &CrowdParams, radius: SimScalar) -> Self {
+    pub(crate) fn with_crowd_clearance(
+        map: &Map,
+        goal: SimVec2,
+        load: &[u32],
+        crowd: &CrowdParams,
+        radius: SimScalar,
+    ) -> Self {
         assert!(goal.in_world_range(), "goal outside supported world range");
         let count = map.tiles.get_tile_count();
         assert_eq!(load.len(), count);
@@ -528,17 +555,29 @@ mod gameplay6_tests {
     use super::*;
     #[test]
     fn ponds_are_expensive_and_water_does_not_block_fire() {
-        let mut map=Map::new(SimVec2::from_ints(160,160));
-        map.fill_rect(SimVec2::from_ints(64,48),SimVec2::from_ints(96,112),Tile::Pond);
-        let start=SimVec2::from_ints(40,80);
-        let goal=SimVec2::from_ints(120,80);
-        let flow=FlowField::new(&map,goal,&vec![0;map.tiles.get_tile_count()]);
-        assert_ne!(flow.direction(start).unwrap().y,s!(0));
-        assert!(map.is_open(ivec2(9,9)));
-        map.fill_rect(SimVec2::from_ints(64,48),SimVec2::from_ints(96,112),Tile::Water);
-        assert!(!map.can_pass(start,goal,s!(1)));
-        assert!(map.can_shoot(start,goal));
-        map.fill_rect(SimVec2::from_ints(64,48),SimVec2::from_ints(96,112),Tile::Mountain);
-        assert!(!map.can_shoot(start,goal));
+        let mut map = Map::new(SimVec2::from_ints(160, 160));
+        map.fill_rect(
+            SimVec2::from_ints(64, 48),
+            SimVec2::from_ints(96, 112),
+            Tile::Pond,
+        );
+        let start = SimVec2::from_ints(40, 80);
+        let goal = SimVec2::from_ints(120, 80);
+        let flow = FlowField::new(&map, goal, &vec![0; map.tiles.get_tile_count()]);
+        assert_ne!(flow.direction(start).unwrap().y, s!(0));
+        assert!(map.is_open(ivec2(9, 9)));
+        map.fill_rect(
+            SimVec2::from_ints(64, 48),
+            SimVec2::from_ints(96, 112),
+            Tile::Water,
+        );
+        assert!(!map.can_pass(start, goal, s!(1)));
+        assert!(map.can_shoot(start, goal));
+        map.fill_rect(
+            SimVec2::from_ints(64, 48),
+            SimVec2::from_ints(96, 112),
+            Tile::Mountain,
+        );
+        assert!(!map.can_shoot(start, goal));
     }
 }

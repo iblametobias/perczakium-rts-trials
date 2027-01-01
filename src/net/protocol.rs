@@ -112,11 +112,21 @@ impl ServerMessage {
             0 => {
                 let player = r.u8()? as usize;
                 let players = r.u8()? as usize;
-                if !(1..=crate::example::TEAM_COUNT).contains(&players) || player >= players { return None; }
-                Self::Start(Start { player, players, seed:r.u64()?, ruleset:r.u64()?, config: Config {
-                    width: r.i32()?, height: r.i32()?, units_per_team:r.i32()?,
-                }})
-            },
+                if !(1..=crate::example::TEAM_COUNT).contains(&players) || player >= players {
+                    return None;
+                }
+                Self::Start(Start {
+                    player,
+                    players,
+                    seed: r.u64()?,
+                    ruleset: r.u64()?,
+                    config: Config {
+                        width: r.i32()?,
+                        height: r.i32()?,
+                        units_per_team: r.i32()?,
+                    },
+                })
+            }
             1 => {
                 let tick = r.u64()?;
                 let count = r.u32()?;
@@ -160,23 +170,60 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             put_vec2(out, *destination);
             out.push(u8::from(*append));
         }
-        Command::AttackMove { units, destination, append } => {
-            out.push(8); put_entities(out, units); put_vec2(out, *destination); out.push(u8::from(*append));
+        Command::AttackMove {
+            units,
+            destination,
+            append,
+        } => {
+            out.push(8);
+            put_entities(out, units);
+            put_vec2(out, *destination);
+            out.push(u8::from(*append));
         }
-        Command::AttackTarget { units, target, append } => {
-            out.push(9); put_entities(out, units);
+        Command::AttackTarget {
+            units,
+            target,
+            append,
+        } => {
+            out.push(9);
+            put_entities(out, units);
             put_u64(out, target.to_bits().get());
             out.push(u8::from(*append));
         }
-        Command::Rally { team, buildings, destination } => {
-            out.push(10); put_u64(out, team.to_bits().get()); put_entities(out, buildings); put_vec2(out, *destination);
+        Command::Rally {
+            team,
+            buildings,
+            destination,
+        } => {
+            out.push(10);
+            put_u64(out, team.to_bits().get());
+            put_entities(out, buildings);
+            put_vec2(out, *destination);
         }
         Command::DeleteBuildings { team, buildings } => {
-            out.push(11); put_u64(out, team.to_bits().get()); put_entities(out, buildings);
+            out.push(11);
+            put_u64(out, team.to_bits().get());
+            put_entities(out, buildings);
         }
-        Command::HoldPosition { units } => { out.push(12); put_entities(out, units); }
-        Command::Patrol { units, destination } => { out.push(13); put_entities(out, units); put_vec2(out, *destination); }
-        Command::CancelBuildingTasks { team, buildings, count } => { out.push(14); put_u64(out, team.to_bits().get()); put_entities(out, buildings); out.push(*count); }
+        Command::HoldPosition { units } => {
+            out.push(12);
+            put_entities(out, units);
+        }
+        Command::Patrol { units, destination } => {
+            out.push(13);
+            put_entities(out, units);
+            put_vec2(out, *destination);
+        }
+        Command::CancelBuildingTasks {
+            team,
+            buildings,
+            count,
+        } => {
+            out.push(14);
+            put_u64(out, team.to_bits().get());
+            put_entities(out, buildings);
+            out.push(*count);
+        }
         Command::ClearOrders { units } => {
             out.push(1);
             put_entities(out, units);
@@ -190,14 +237,23 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(3);
             put_u64(out, team.to_bits().get());
         }
-        Command::QueueBuildingTasks { team, buildings, task, count } => {
+        Command::QueueBuildingTasks {
+            team,
+            buildings,
+            task,
+            count,
+        } => {
             out.push(7);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
             out.push(task.0);
             out.push(*count);
         }
-        Command::QueueBuildingTask { team, building, task } => {
+        Command::QueueBuildingTask {
+            team,
+            building,
+            task,
+        } => {
             out.push(6);
             put_u64(out, team.to_bits().get());
             put_u64(out, building.to_bits().get());
@@ -268,7 +324,9 @@ impl Reader<'_> {
 
     fn entities(&mut self) -> Option<Vec<hecs::Entity>> {
         let count = self.u32()? as usize;
-        if count > self.0.len() / 8 { return None; }
+        if count > self.0.len() / 8 {
+            return None;
+        }
         (0..count).map(|_| self.entity()).collect()
     }
 
@@ -279,17 +337,37 @@ impl Reader<'_> {
                 destination: self.vec2()?,
                 append: self.u8()? != 0,
             },
-            8 => Command::AttackMove { units: self.entities()?, destination: self.vec2()?, append: self.u8()? != 0 },
+            8 => Command::AttackMove {
+                units: self.entities()?,
+                destination: self.vec2()?,
+                append: self.u8()? != 0,
+            },
             9 => Command::AttackTarget {
                 units: self.entities()?,
                 target: self.entity()?,
                 append: self.u8()? != 0,
             },
-            10 => Command::Rally { team: self.entity()?, buildings: self.entities()?, destination: self.vec2()? },
-            11 => Command::DeleteBuildings { team: self.entity()?, buildings: self.entities()? },
-            12 => Command::HoldPosition { units: self.entities()? },
-            13 => Command::Patrol { units: self.entities()?, destination: self.vec2()? },
-            14 => Command::CancelBuildingTasks { team: self.entity()?, buildings: self.entities()?, count: self.u8()? },
+            10 => Command::Rally {
+                team: self.entity()?,
+                buildings: self.entities()?,
+                destination: self.vec2()?,
+            },
+            11 => Command::DeleteBuildings {
+                team: self.entity()?,
+                buildings: self.entities()?,
+            },
+            12 => Command::HoldPosition {
+                units: self.entities()?,
+            },
+            13 => Command::Patrol {
+                units: self.entities()?,
+                destination: self.vec2()?,
+            },
+            14 => Command::CancelBuildingTasks {
+                team: self.entity()?,
+                buildings: self.entities()?,
+                count: self.u8()?,
+            },
             1 => Command::ClearOrders {
                 units: self.entities()?,
             },
@@ -305,8 +383,15 @@ impl Reader<'_> {
                 let buildings = self.entities()?;
                 let task = BuildingTask::from_code(self.u8()?)?;
                 let count = self.u8()?;
-                if !(1..=10).contains(&count) { return None; }
-                Command::QueueBuildingTasks { team, buildings, task, count }
+                if !(1..=10).contains(&count) {
+                    return None;
+                }
+                Command::QueueBuildingTasks {
+                    team,
+                    buildings,
+                    task,
+                    count,
+                }
             }
             6 => Command::QueueBuildingTask {
                 team: self.entity()?,
@@ -349,13 +434,28 @@ mod tests {
         let team = hecs::World::new().spawn(());
         let target = hecs::Entity::from_bits((1u64 << 60) | 42).unwrap();
         for command in [
-            Command::AttackTarget { units: vec![team], target, append: false },
-            Command::DeleteBuildings { team, buildings: vec![target] },
-            Command::QueueBuildingTask { team, building: target, task: BuildingTask::MakeUnit },
+            Command::AttackTarget {
+                units: vec![team],
+                target,
+                append: false,
+            },
+            Command::DeleteBuildings {
+                team,
+                buildings: vec![target],
+            },
+            Command::QueueBuildingTask {
+                team,
+                building: target,
+                task: BuildingTask::MakeUnit,
+            },
         ] {
             let bytes = ClientMessage::Command(command).encode();
             assert_eq!(ClientMessage::decode(&bytes).unwrap().encode(), bytes);
-            assert!(bytes.windows(8).any(|w| w == target.to_bits().get().to_le_bytes().as_slice()));
+            assert!(
+                bytes
+                    .windows(8)
+                    .any(|w| w == target.to_bits().get().to_le_bytes().as_slice())
+            );
         }
     }
 
@@ -363,7 +463,9 @@ mod tests {
     fn task_commands_round_trip_and_reject_unknown_types() {
         let team = hecs::World::new().spawn(());
         let message = ClientMessage::Command(Command::QueueBuildingTask {
-            team, building: team, task: BuildingTask::MakeUnit,
+            team,
+            building: team,
+            task: BuildingTask::MakeUnit,
         });
         let mut bytes = message.encode();
         assert!(matches!(ClientMessage::decode(&bytes),
@@ -376,10 +478,21 @@ mod tests {
     #[test]
     fn economy_task_tags_round_trip() {
         let team = hecs::World::new().spawn(());
-        for task in [BuildingTask::MakeWorker, BuildingTask::UpgradeSpeed, BuildingTask::UnlockCannon] {
-            let cmd = Command::QueueBuildingTasks { team, buildings: vec![team], task, count: 1 };
+        for task in [
+            BuildingTask::MakeWorker,
+            BuildingTask::UpgradeSpeed,
+            BuildingTask::UnlockCannon,
+        ] {
+            let cmd = Command::QueueBuildingTasks {
+                team,
+                buildings: vec![team],
+                task,
+                count: 1,
+            };
             let bytes = ClientMessage::Command(cmd).encode();
-            assert!(matches!(ClientMessage::decode(&bytes), Some(ClientMessage::Command(Command::QueueBuildingTasks { task: got, .. })) if got == task));
+            assert!(
+                matches!(ClientMessage::decode(&bytes), Some(ClientMessage::Command(Command::QueueBuildingTasks { task: got, .. })) if got == task)
+            );
         }
     }
 
@@ -387,9 +500,13 @@ mod tests {
     fn batch_task_round_trip_rejects_invalid_count() {
         let team = hecs::World::new().spawn(());
         let mut world = hecs::World::new();
-        let a = world.spawn(()); let b = world.spawn(());
+        let a = world.spawn(());
+        let b = world.spawn(());
         let message = ClientMessage::Command(Command::QueueBuildingTasks {
-            team, buildings: vec![a, b], task: BuildingTask::MakeUnit, count: 10,
+            team,
+            buildings: vec![a, b],
+            task: BuildingTask::MakeUnit,
+            count: 10,
         });
         let mut bytes = message.encode();
         assert!(matches!(ClientMessage::decode(&bytes),
@@ -425,26 +542,88 @@ mod gameplay3_tests {
         let team = hecs::World::new().spawn(());
         let destination = SimVec2::from_ints(100, 200);
         let commands = [
-            Command::AttackMove { units:vec![team], destination, append:true },
-            Command::AttackTarget { units:vec![team], target:team, append:false },
-            Command::AttackTarget { units:vec![team], target:team, append:true },
-            Command::Rally { team, buildings:vec![team,team], destination },
-            Command::DeleteBuildings { team, buildings:vec![team] },
-            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeCannon, count:10 },
-            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeScout, count:1 },
-            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeHeavy, count:1 },
-            Command::QueueBuildingTasks { team, buildings:vec![team], task:BuildingTask::MakeRanged, count:1 },
-            Command::CancelBuildingTasks { team, buildings:vec![team], count:10 },
-            Command::HoldPosition { units:vec![team] },
-            Command::Patrol { units:vec![team], destination },
-            Command::PlaceBuilding { team, center:destination, kind:BuildingType::Tower },
+            Command::AttackMove {
+                units: vec![team],
+                destination,
+                append: true,
+            },
+            Command::AttackTarget {
+                units: vec![team],
+                target: team,
+                append: false,
+            },
+            Command::AttackTarget {
+                units: vec![team],
+                target: team,
+                append: true,
+            },
+            Command::Rally {
+                team,
+                buildings: vec![team, team],
+                destination,
+            },
+            Command::DeleteBuildings {
+                team,
+                buildings: vec![team],
+            },
+            Command::QueueBuildingTasks {
+                team,
+                buildings: vec![team],
+                task: BuildingTask::MakeCannon,
+                count: 10,
+            },
+            Command::QueueBuildingTasks {
+                team,
+                buildings: vec![team],
+                task: BuildingTask::MakeScout,
+                count: 1,
+            },
+            Command::QueueBuildingTasks {
+                team,
+                buildings: vec![team],
+                task: BuildingTask::MakeHeavy,
+                count: 1,
+            },
+            Command::QueueBuildingTasks {
+                team,
+                buildings: vec![team],
+                task: BuildingTask::MakeRanged,
+                count: 1,
+            },
+            Command::CancelBuildingTasks {
+                team,
+                buildings: vec![team],
+                count: 10,
+            },
+            Command::HoldPosition { units: vec![team] },
+            Command::Patrol {
+                units: vec![team],
+                destination,
+            },
+            Command::PlaceBuilding {
+                team,
+                center: destination,
+                kind: BuildingType::Tower,
+            },
         ];
         for command in commands {
             let bytes = ClientMessage::Command(command).encode();
             assert_eq!(ClientMessage::decode(&bytes).unwrap().encode(), bytes);
         }
-        let bytes = ServerMessage::Start(Start { player:1, players:2, seed:42, ruleset:123, config:Config::default() }).encode();
-        let Some(ServerMessage::Start(start)) = ServerMessage::decode(&bytes) else { panic!("missing start") };
-        assert_eq!((start.player, start.players, start.seed, start.ruleset), (1,2,42,123));
+        let bytes = ServerMessage::Start(Start {
+            player: 1,
+            players: 2,
+            seed: 42,
+            ruleset: 123,
+            config: Config::default(),
+        })
+        .encode();
+        let Some(ServerMessage::Start(start)) = ServerMessage::decode(&bytes) else {
+            panic!("missing start")
+        };
+        assert_eq!(
+            (start.player, start.players, start.seed, start.ruleset),
+            (1, 2, 42, 123)
+        );
     }
 }
