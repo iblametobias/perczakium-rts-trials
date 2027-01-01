@@ -13,6 +13,8 @@ macro_rules! measure {
 }
 
 mod building;
+mod stats;
+pub use stats::{stats, StatsRegistry, UnitStats, MovementStats, BuildingStats, AbilityStats, AbilityAction};
 mod economy;
 mod economy_flow;
 pub use economy_flow::EconomicFlowStats;
@@ -38,7 +40,6 @@ pub(crate) mod terrain;
 use std::collections::HashMap;
 
 use crate::{
-    example::test_unit_builder,
     map::{Map, Tile},
     profiler::Profiler,
 };
@@ -80,6 +81,7 @@ impl Game {
             map_border.in_world_range() && map_border.x >= s!(8) && map_border.y >= s!(8),
             "invalid world dimensions"
         );
+        let _ = stats();
         Self {
             map_border,
             map: Map::new(map_border),
@@ -147,19 +149,43 @@ impl Game {
         self.entities.get::<&UnitKind>(id).map_or(UnitKind::Infantry, |k| *k)
     }
 
+    pub fn spawn_named_unit(&mut self, pos: SimVec2, team: TeamMember, name: &str) -> Option<hecs::Entity> {
+        let kind = stats().by_name(name).filter(|s| s.movement.is_some())?.id;
+        Some(self.spawn_typed_unit(pos,team,kind))
+    }
+
     pub fn spawn_typed_unit(&mut self, pos: SimVec2, team: TeamMember, kind: UnitKind) -> hecs::Entity {
-        let id = self.spawn_unit(pos, team);
-        let drag = crate::example::TEST_UNIT_RESISTANCE * kind.mass();
-        *self.entities.get::<&mut UnitKind>(id).unwrap() = kind;
-        self.entities.get::<&mut VisionRange>(id).unwrap().0 = kind.vision_range();
-        self.entities.get::<&mut Collider>(id).unwrap().radius = kind.radius();
-        self.entities.get::<&mut Mass>(id).unwrap().0 = kind.mass();
-        self.entities.get::<&mut Resistance>(id).unwrap().0 = drag;
-        self.entities.get::<&mut Thrust>(id).unwrap().0 = drag * kind.speed();
-        *self.entities.get::<&mut Health>(id).unwrap() = Health::full(kind.health());
-        *self.entities.get::<&mut Weapons>(id).unwrap() = kind.weapons();
-        if kind == UnitKind::Worker { self.entities.insert_one(id, Worker::default()).unwrap(); }
-        id
+        assert!(pos.in_world_range() && pos.x >= s!(0) && pos.y >= s!(0)
+            && pos.x <= self.map_border.x && pos.y <= self.map_border.y, "spawn outside map");
+        self.entities.spawn(kind.stats().mobile_builder(pos, team).build())
+    }
+
+
+    /// Rebuild a mobile entity in place. Keep its identity, position and health fraction.
+    pub(super) fn transform_unit(&mut self, id: hecs::Entity, kind: UnitKind) -> bool {
+        let Some(target) = stats().unit(kind).filter(|s| s.movement.is_some()) else { return false };
+        let Ok(pos) = self.entities.get::<&Position>(id).map(|p| p.0) else { return false };
+        let team = *self.entities.get::<&TeamMember>(id).unwrap();
+        let hp = *self.entities.get::<&Health>(id).unwrap();
+        let rotation = *self.entities.get::<&Rotation>(id).unwrap();
+        let radius = kind.radius();
+        let pad = SimVec2::splat(radius);
+        if pos != pos.clamp(pad, self.map_border - pad) || self.map.collide(pos, radius) != pos
+            || self.entities.query::<(hecs::Entity, &Position, &Collider)>().iter().any(|(other,p,c)| {
+                other != id && pos.distance_squared(p.0) < (radius + c.radius) * (radius + c.radius)
+            }) { return false; }
+        let mut builder = target.mobile_builder(pos,team);
+        let fraction = div(hp.current,hp.max);
+        builder.add(Health { current: (target.hp * fraction).max(SimScalar::from_bits(1)), max: target.hp });
+        builder.add(Rotation { aim: None, ..rotation });
+        if self.entities.get::<&Upgrades>(team.0).is_ok_and(|u| u.speed) {
+            let m = target.movement.as_ref().unwrap();
+            builder.add(Thrust(m.resistance * m.mass * m.speed * m.speed_research_multiplier));
+        }
+        let _ = self.entities.remove_one::<Worker>(id);
+        let _ = self.entities.remove_one::<Production>(id);
+        self.entities.insert(id,builder.build()).expect("upgrade entity");
+        true
     }
 
     pub fn unit_speed(&self, id: hecs::Entity) -> Option<SimScalar> {
@@ -167,15 +193,7 @@ impl Game {
     }
 
     pub fn spawn_unit(&mut self, pos: SimVec2, team: TeamMember) -> hecs::Entity {
-        assert!(
-            pos.in_world_range()
-                && pos.x >= s!(0)
-                && pos.y >= s!(0)
-                && pos.x <= self.map_border.x
-                && pos.y <= self.map_border.y,
-            "spawn outside map"
-        );
-        self.entities.spawn(test_unit_builder(pos, team).build())
+        self.spawn_typed_unit(pos, team, UnitKind::Infantry)
     }
 
     pub fn set_tile(&mut self, position: SimVec2, tile: Tile) {

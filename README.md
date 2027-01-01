@@ -177,3 +177,35 @@ Binding to `0.0.0.0` exposes the command API to the network. Use it only on a tr
 The supported map dimensions are 8 to 16000 world units per axis; external world coordinates are bounded to ±16000. Q48.16 has a resolution of 2^-16 and scalar range [-2^47, 2^47 - 2^-16]. The squared distance of opposite corners of that coordinate range is 2,048,000,000 (within the scalar range). Integer square roots and checked vector arithmetic avoid intermediate overflow. The documented limits assume built-in mass/radius/thrust and normal simulation APIs; arbitrary ECS mutation or future extreme unit types require another range audit. Input conversion clamps exceptionally remote finite pointer coordinates, rejecting NaN/Inf.
 
 The library is designed for bit-reproducible simulation given identical initial state, IDs, tick-stamped commands in identical order and the same simulation version. Fixed arithmetic cannot by itself guarantee network determinism: serialization, entity allocation, queue synchronization, and cross-platform replay verification remain necessary. `state_hash` is a diagnostic checksum, not a cryptographic proof. The test replay reports a digest covering all 300 tick hashes with `cargo test replay_matches_across_architectures -- --nocapture`. The gameplay-5 hash format changed, so the former golden digest is obsolete. Compare exported files under `target/determinism` between machines, or set `PERCZAKIUM_REPLAY_DIGEST` to a verified hexadecimal digest to enforce an exact match.
+
+## Data-driven unit stats
+
+Edit `data/units.json` and restart the game. The file contains an array of unit and building definitions. The game parses it once at startup and builds ECS components from the resulting immutable registry. Set `PERCZAKIUM_STATS` to an alternative JSON path to try a ruleset. Binaries started outside the repository use their embedded default if the file is absent.
+
+- `id`: stable numeric identity (0–255). Keep the existing IDs 0–9 unchanged. New mobile types use free IDs from 10 onwards.
+- `name`: unique machine-readable name used by spawn and upgrade references.
+- `hp`: maximum health. Exactly one of `movement` and `building` is required.
+- `movement`: radius, speed (world units/sec), mass, resistance per unit mass, formation rank, optional worker flag and speed-research multiplier.
+- `building`: footprint side in tiles, placement cost, construction work and optional rally support. The four built-in building roles retain their existing placement and economy code.
+- `attack`: zero or one melee attack and one projectile-based ranged attack for a mobile unit. A building supports one direct attack. Damage, min/max range, reload, projectile speed/radius/TTL and splash are data-driven. Reload and TTL use simulation ticks.
+- `abilities`: stable ability ID, UI slot (0–7), priority, cost, duration in ticks and optional technology requirements. At 20 TPS, 60 ticks equals 3 seconds. Exactly one action: `spawn`, `technology`, or `upgrade`.
+
+For example, an infantry upgrade may be added to infantry's abilities after defining a mobile unit named `armored_infantry` with a free unit ID:
+
+```json
+{
+  "id": 8,
+  "ui_slot": 0,
+  "priority": 2,
+  "requires": ["unlock_cannon"],
+  "time": 60,
+  "cost": 45,
+  "upgrade": "armored_infantry"
+}
+```
+
+Ability IDs are globally unique (0–255). The highest-priority eligible ability wins a slot; equal priorities favor the lowest ability ID. Eligibility checks technology, ownership and construction before affordability. A queued research reserves its technology across the team. Research unlocks actions for every entity on the team. Upgrades replace mobile components in place, keep the same entity ID, position, team, heading and health fraction, and reset commands and weapon cooldowns. An upgrade waits if the new collider does not fit. Building-to-building upgrades are not supported yet.
+
+Existing producer scenario fixtures still support an explicit basic infantry price/build-time override. The live game's defaults come from JSON. The cannon radius retains its exact original Q48.16 value (3.20001220703125). Movement and attack scalars are parsed directly into fixed-point decimals without floating-point intermediates.
+
+All multiplayer peers need identical ruleset data and the same new protocol version. The server sends a ruleset fingerprint at match start, and the fingerprint participates in deterministic state hashing.

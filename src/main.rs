@@ -231,10 +231,13 @@ async fn main() {
         let mouse = Vec2::from(input::mouse_position());
         let buttons = build_buttons(display_size);
         let buildings: Vec<_> = selection.buildings.iter().filter_map(|&id| scene.game.building(id)).collect();
-        let task_buttons = production_buttons(&buttons, &building_actions(&scene.game, &buildings));
+        let task_sources = selected_ability_sources(&scene.game, &selection);
+        let actions = selection_actions(&scene.game,&buildings,&task_sources);
+        let task_buttons = production_buttons(&buttons, &actions);
         let building_panel = !buildings.is_empty() && placement.is_none();
+        let task_panel = !actions.is_empty() && placement.is_none();
         let info_rect = building_info_rect(&buttons, &task_buttons);
-        let over_task_ui = building_panel && task_buttons.iter().any(|(r,_)| r.contains(mouse));
+        let over_task_ui = task_panel && task_buttons.iter().any(|(r,_)| r.contains(mouse));
         let unit_panel = unit_info_rect(display_size);
         let over_unit_ui = placement.is_none() && selection.units.len() == 1 && unit_panel.contains(mouse);
         let over_build_ui = currently_selected.is_some() && (over_task_ui || (building_panel && info_rect.contains(mouse)) || over_unit_ui || buttons.iter().any(|(rect, _)| rect.contains(mouse)));
@@ -348,7 +351,7 @@ async fn main() {
                     }
                 }
             } else if over_task_ui && frame.select() {
-                let buildings: Vec<_> = selection.buildings.iter().copied().collect();
+                let buildings = selected_ability_sources(&scene.game, &selection);
                 if let Some((_, Some(action))) = task_buttons.iter().find(|(r,_)| r.contains(mouse)) {
                     match *action {
                         BuildingAction::Cancel => issue(&mut net, &mut scene.game, Command::CancelBuildingTasks { team, buildings, count: if ctrl { 10 } else { 1 } }),
@@ -455,20 +458,23 @@ async fn main() {
                         shapes::draw_circle(q.x, q.y, 4.0, colors::GREEN);
                     }
                 }
-                if !buildings.is_empty() {
-                    let task_buttons = production_buttons(&buttons, &building_actions(&scene.game, &buildings));
-                    draw_building_info(&buildings, building_info_rect(&buttons, &task_buttons));
+                let sources = selected_ability_sources(&scene.game,&selection);
+                let actions = selection_actions(&scene.game,&buildings,&sources);
+                if !actions.is_empty() {
+                    let task_buttons = production_buttons(&buttons, &actions);
+                    if !buildings.is_empty() { draw_building_info(&buildings, building_info_rect(&buttons, &task_buttons)); }
                     for (rect, action) in task_buttons {
                         shapes::draw_rectangle(rect.x, rect.y, rect.w, rect.h, colors::DARKGRAY);
                         shapes::draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, colors::GRAY);
                         let Some(action) = action else { continue };
                         let affordable = match action {
-                            BuildingAction::Queue(task) => buildings.iter().any(|b| scene.game.can_queue_task(b.team, b.id, task)),
+                            BuildingAction::Queue(task) => sources.iter().any(|&id| scene.game.can_queue_task(scene.teams[currently_selected.unwrap()], id, task)),
                             _ => true,
                         };
                         let label = match action {
                             BuildingAction::Queue(task) => {
-                                let costs = buildings.iter().filter(|b| scene.game.building_task_available(b.team, b.id, task)).map(|b| b.task_cost(task));
+                                let costs = sources.iter().filter(|&&id| scene.game.building_task_available(scene.teams[currently_selected.unwrap()],id,task))
+                                    .map(|&id| scene.game.building(id).map_or(task.stats().cost,|b| b.task_cost(task)));
                                 let min = costs.clone().min().unwrap_or_default();
                                 let max = costs.max().unwrap_or_default();
                                 if min == max { format!("{} {min}", task.name()) } else { format!("{} {min}-{max}", task.name()) }
@@ -524,20 +530,55 @@ enum BuildingAction { Queue(BuildingTask), Cancel, Delete }
 
 fn building_actions(game: &Game, buildings: &[BuildingInfo]) -> Vec<BuildingAction> {
     if buildings.is_empty() { return Vec::new(); }
-    let mut actions: Vec<_> = BuildingTask::MENU_ORDER.into_iter()
-        .filter(|&task| buildings.iter().any(|b| game.building_task_available(b.team, b.id, task)))
-        .map(BuildingAction::Queue).collect();
+    let mut tasks: Vec<_> = buildings.iter().flat_map(|b| game.available_abilities(b.team,b.id)).collect();
+    tasks.sort_unstable_by_key(|t| (t.stats().ui_slot,t.0));
+    tasks.dedup();
+    let mut actions: Vec<_> = tasks.into_iter().map(BuildingAction::Queue).collect();
     if buildings.iter().any(|b| !b.tasks.is_empty()) { actions.push(BuildingAction::Cancel); }
     actions.push(BuildingAction::Delete);
+    actions
+}
+
+fn selected_ability_sources(game: &Game, selection: &Selection) -> Vec<hecs::Entity> {
+    selection.buildings.iter().copied().chain(selection.units.iter().copied().filter(|&id|
+        game.entities.satisfies::<&perczakium_rts_trials::game::Production>(id))).collect()
+}
+
+fn selection_actions(game: &Game, buildings: &[BuildingInfo], sources: &[hecs::Entity]) -> Vec<BuildingAction> {
+    if sources.len() == buildings.len() { return building_actions(game,buildings); }
+    let mut tasks: Vec<_> = sources.iter().flat_map(|&id| game.entities.get::<&perczakium_rts_trials::game::TeamMember>(id).ok()
+        .map_or_else(Vec::new,|team| game.available_abilities(team.0,id))).collect();
+    tasks.sort_unstable_by_key(|t| (t.stats().ui_slot,t.0));
+    tasks.dedup();
+    let mut actions: Vec<_> = tasks.into_iter().map(BuildingAction::Queue).collect();
+    if sources.iter().any(|&id| game.entities.get::<&perczakium_rts_trials::game::Production>(id).is_ok_and(|p| !p.tasks.is_empty())) {
+        actions.push(BuildingAction::Cancel);
+    }
+    if !buildings.is_empty() { actions.push(BuildingAction::Delete); }
     actions
 }
 
 fn production_buttons(buttons: &[(Rect, Option<BuildingType>); 9], actions: &[BuildingAction]) -> [(Rect, Option<BuildingAction>); 9] {
     let first = buttons[0].0;
     let (w,h) = (first.w+2.0,first.h+2.0);
+    let mut slots = [None;9];
+    let mut conflict = false;
+    for &action in actions {
+        if let BuildingAction::Queue(task) = action {
+            let slot = task.stats().ui_slot as usize;
+            if slots[slot].replace(action).is_some() { conflict = true; break; }
+        }
+    }
+    if conflict {
+        slots = std::array::from_fn(|i| actions.get(i).copied());
+    } else {
+        for &action in actions.iter().filter(|a| !matches!(a,BuildingAction::Queue(_))) {
+            if let Some(slot) = slots.iter_mut().find(|s| s.is_none()) { *slot = Some(action); }
+        }
+    }
     std::array::from_fn(|i| (
         Rect::new(first.x - (3-i%3) as f32*w, first.y+(i/3) as f32*h,w-2.0,h-2.0),
-        actions.get(i).copied()
+        slots[i]
     ))
 }
 
@@ -568,7 +609,7 @@ fn draw_building_info(buildings: &[BuildingInfo], rect: Rect) {
         BuildingType::Warehouse => "Resource drop-off".to_owned(),
         BuildingType::Headquarters => "Workers / resource drop-off".to_owned(),
         BuildingType::Producer => format!("Speed: {} | Cannon: {}", if b.speed_upgrade { "Yes" } else { "No" }, if b.cannon_unlocked { "Yes" } else { "No" }),
-        BuildingType::Tower => format!("Attack: {} dmg | {} rng | {:.1}s", Building::TOWER_DAMAGE.to_num::<f32>(), Building::TOWER_RANGE.to_num::<f32>(), Building::TOWER_RELOAD as f32 / TICKS_PER_SECOND as f32),
+        BuildingType::Tower => format!("Attack: {} dmg | {} rng | {:.1}s", Building::tower_attack().damage.to_num::<f32>(), Building::tower_attack().range.to_num::<f32>(), Building::tower_attack().reload as f32 / TICKS_PER_SECOND as f32),
     }} else { String::new() };
     let next = buildings.iter().filter(|b| !b.tasks.is_empty()).map(|b| b.timer).min().unwrap_or_default() as f32 / TICKS_PER_SECOND as f32;
     let mut status = if queue > 0 { format!("Queue: {queue} | Next: {next:.1}s") } else if buildings.iter().any(|b| matches!(b.building_type(), BuildingType::Producer | BuildingType::Headquarters)) { "Queue: 0".to_owned() } else { String::new() };
@@ -600,6 +641,7 @@ fn draw_task_icon(action: BuildingAction, rect: Rect, color: macroquad::color::C
         BuildingAction::Queue(BuildingTask::MakeCannon) => { line(0.05,0.52,0.9,0.1); line(0.9,0.1,0.98,0.3); line(0.98,0.3,0.12,0.72); line(0.12,0.72,0.05,0.52); circle(0.4,0.8,0.18); }
         BuildingAction::Queue(BuildingTask::UpgradeSpeed) => { line(0.6,0.02,0.16,0.56); line(0.16,0.56,0.55,0.56); line(0.55,0.56,0.4,0.98); line(0.4,0.98,0.86,0.43); line(0.86,0.43,0.5,0.43); line(0.5,0.43,0.6,0.02); }
         BuildingAction::Queue(BuildingTask::UnlockCannon) => { outline(0.15,0.45,0.7,0.5); line(0.35,0.45,0.35,0.18); line(0.35,0.18,0.55,0.04); line(0.55,0.04,0.75,0.18); line(0.5,0.6,0.5,0.78); }
+        BuildingAction::Queue(_) => { outline(0.1,0.1,0.8,0.8); line(0.3,0.5,0.7,0.5); }
         BuildingAction::Cancel => { circle(0.5,0.5,0.4); line(0.3,0.3,0.7,0.7); line(0.3,0.7,0.7,0.3); }
         BuildingAction::Delete => { outline(0.25,0.28,0.5,0.68); line(0.1,0.28,0.9,0.28); outline(0.37,0.08,0.26,0.2); line(0.43,0.42,0.43,0.82); line(0.57,0.42,0.57,0.82); }
     }
@@ -685,7 +727,9 @@ mod hud_tests {
         assert_eq!((a.x,a.y), (b.x,b.y));
         assert_eq!(hq_slots.len(), 9);
         assert!(hq_slots[2..].iter().all(|(_, action)| action.is_none()));
-        assert!(producer_slots[producer.len()..].iter().all(|(_, action)| action.is_none()));
+        assert_eq!(producer_slots[5].1,Some(BuildingAction::Queue(BuildingTask::UnlockCannon)));
+        assert_eq!(producer_slots[6].1,Some(BuildingAction::Queue(BuildingTask::UpgradeSpeed)));
+        assert_eq!(producer_slots.iter().filter(|(_,action)| action.is_some()).count(),producer.len());
         assert_eq!(palette.iter().filter_map(|(_, kind)| *kind).collect::<Vec<_>>(),
             vec![BuildingType::Warehouse, BuildingType::Producer, BuildingType::Tower]);
     }

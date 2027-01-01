@@ -1,12 +1,12 @@
 use super::*;
-use crate::{map::FlowField, s, sim_math::*};
+use crate::{map::FlowField, s};
 
 #[test]
 fn mixed_formation_uses_role_ranks_safe_slots_and_slowest_speed() {
     let mut g = Game::new(SimVec2::from_ints(320, 320));
     let team = TeamMember(g.spawn_team());
     let kinds = [UnitKind::Ranged, UnitKind::Cannon, UnitKind::Infantry, UnitKind::Heavy];
-    let ids = kinds.map(|kind| g.spawn_typed_unit(SimVec2::from_ints(40, 100 + 10 * kind as i32), team, kind));
+    let ids = kinds.map(|kind| g.spawn_typed_unit(SimVec2::from_ints(40, 100 + 10 * kind.0 as i32), team, kind));
     g.order(ids, SimVec2::from_ints(240, 120), false);
     let posts = ids.map(|id| g.entities.get::<&Tasks>(id).unwrap().post.unwrap());
     let order = &g.navigation.orders[&posts[0].order];

@@ -77,6 +77,7 @@ impl Game {
     pub fn state_hash(&self) -> u64 {
         let mut hash = StateHasher::default();
         self.tick.hash(&mut hash);
+        super::stats().fingerprint.hash(&mut hash);
         hash_vec2(self.map_border, &mut hash);
         self.map.hash_state(&mut hash);
         self.navigation.map_dirty.hash(&mut hash);
@@ -94,7 +95,7 @@ impl Game {
         for id in teams {
             id.to_bits().get().hash(&mut hash);
             self.resources(id).hash(&mut hash);
-            if let Ok(u) = self.entities.get::<&super::Upgrades>(id) { u.speed.hash(&mut hash); u.cannon.hash(&mut hash); }
+            if let Ok(u) = self.entities.get::<&super::Upgrades>(id) { u.speed.hash(&mut hash); u.cannon.hash(&mut hash); u.technologies.hash(&mut hash); }
             self.entities.satisfies::<&super::Participant>(id).hash(&mut hash);
             self.entities.satisfies::<&super::Eliminated>(id).hash(&mut hash);
         }
@@ -147,7 +148,7 @@ impl Game {
             collider.radius.to_bits().hash(&mut hash);
             thrust.0.to_bits().hash(&mut hash);
             resistance.0.to_bits().hash(&mut hash);
-            (self.unit_kind(entity) as u8).hash(&mut hash);
+            (self.unit_kind(entity).0).hash(&mut hash);
             self.entities.get::<&super::VisionRange>(entity).expect("unit vision").0.to_bits().hash(&mut hash);
             tasks.engaged.hash(&mut hash);
             tasks.combat_target.hash(&mut hash);
@@ -307,14 +308,14 @@ impl super::Command {
                 team.to_bits().get().hash(hash);
                 buildings.len().hash(hash);
                 for id in buildings { id.hash(hash); }
-                (*task as u8).hash(hash);
+                task.0.hash(hash);
                 count.hash(hash);
             }
             Self::QueueBuildingTask { team, building, task } => {
                 6u8.hash(hash);
                 team.to_bits().get().hash(hash);
                 building.hash(hash);
-                (*task as u8).hash(hash);
+                task.0.hash(hash);
             }
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);

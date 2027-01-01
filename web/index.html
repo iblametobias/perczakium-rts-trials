@@ -75,6 +75,7 @@
       <div id="unit-speed"></div>
       <div id="unit-melee"></div>
       <div id="unit-ranged"></div>
+      <div id="unit-abilities"></div>
     </section>
   <div id="float">
     <button type="button" data-mod="add" data-for="select">Add</button>
@@ -515,7 +516,7 @@
   }
   function buildingAt(center) {
     if (!snapshot || !center) return null;
-    const size = snapshot.buildingSize * (buildingKind === 2 ? 2 : 1);
+    const size = snapshot.buildingStats?.[buildingKind]?.size ?? snapshot.buildingSize * (buildingKind === 2 ? 2 : 1);
     const x = Math.floor((center.x - size / 2) / TILE) * TILE;
     const y = Math.floor((center.y - size / 2) / TILE) * TILE;
     let valid = x >= 0 && y >= 0 && x + size <= snapshot.worldWidth && y + size <= snapshot.worldHeight;
@@ -531,7 +532,7 @@
       return dx * dx + dy * dy < snapshot.unitStats[kind].radius ** 2;
     });
     if (valid) valid = !(snapshot.deposits ?? []).some(([dx,dy,a]) => a > 0 && dx >= x && dx <= x+size && dy >= y && dy <= y+size);
-    const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= BUILD_COSTS[buildingKind];
+    const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= (snapshot.buildingStats?.[buildingKind]?.cost ?? BUILD_COSTS[buildingKind]);
     const available = buildingKind !== 2 || !snapshot.buildings.some(b => b[0] === activeTeam && b[3] === 2);
     return { x, y, size, valid: valid && affordable && available, affordable, available };
   }
@@ -552,6 +553,11 @@
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
       button.disabled = activeTeam < 0 || scenarioBusy;
+      const stats = snapshot?.buildingStats?.[button.dataset.building];
+      if (stats) {
+        const label = button.querySelector('span');
+        if (label?.firstChild) label.firstChild.nodeValue = stats.name + ' · ' + stats.cost + ' ';
+      }
     }
     document.getElementById('build-actions').hidden = buildingKind === null;
     confirmBuild.hidden = !touchPlacement;
@@ -609,6 +615,8 @@
   const taskNames = ['Infantry', 'Cannon', 'Worker', 'Speed', 'Unlock', 'Scout', 'Heavy', 'Ranged'];
   const buildingNames = ['Warehouse', 'Producer', 'Headquarters', 'Tower'];
   const taskButtons = [...document.querySelectorAll('[data-task]')];
+  const taskName = id => snapshot.taskStats?.[id]?.name ?? taskNames[id] ?? String(id);
+  const isSpawn = id => snapshot.taskStats?.[id]?.spawn ?? (id !== 3 && id !== 4);
   const emptyTaskSlots = [...document.querySelectorAll('.empty-task-slot')];
   function updateBuildingInfo() {
     const panel = document.getElementById('building-info');
@@ -631,7 +639,7 @@
     ][kind] ?? '');
     set('building-upgrades', kind === 1 ? `Research: Speed ${rows[0][12] ? '✓' : '–'} · Cannon ${rows[0][13] ? '✓' : '–'}` : '');
     const queue = sum(7), work = sum(11);
-    const queuedNames = rows.flatMap(b => b[14]).slice(0, 6).map(i => taskNames[i]).join(' · ');
+    const queuedNames = rows.flatMap(b => b[14]).slice(0, 6).map(taskName).join(' · ');
     const next = queue ? Math.min(...rows.filter(b => b[7] > 0).map(b => b[8])) / snapshot.ticksPerSecond : 0;
     set('building-queue', [
       rows.some(b => b[3] === 1 || b[3] === 2) ? `Queue: ${queue}${queue ? ' · ' + next.toFixed(1) + 's to next' : ''}` : '',
@@ -640,7 +648,18 @@
     ].filter(Boolean).join(' | '));
 
     const teamUnits = snapshot.units.filter(u => u[1] === activeTeam).length +
-      snapshot.buildings.filter(b => b[0] === activeTeam).flatMap(b => b[14]).filter(t => t !== 3 && t !== 4).length;
+      snapshot.buildings.filter(b => b[0] === activeTeam).flatMap(b => b[14]).filter(isSpawn).length +
+      Object.entries(snapshot.mobileAbilities ?? {}).filter(([id]) => snapshot.units.some(u => u[0] === id && u[1] === activeTeam)).flatMap(([,a]) => a.queue).filter(isSpawn).length;
+    for (const id of new Set(rows.flatMap(b => b[15].map(([id]) => id)))) {
+      if (taskButtons.some(b => Number(b.dataset.task) === id)) continue;
+      const button = document.createElement('button');
+      button.type = 'button'; button.dataset.task = id;
+      const label = document.createElement('span'); label.className = 'task-label';
+      button.append(label);
+      document.getElementById('task-buttons').append(button);
+      button.addEventListener('click', event => queueUnits(multiClick(event) ? 10 : 1, id));
+      taskButtons.push(button);
+    }
     for (const button of taskButtons) {
       const task = Number(button.dataset.task);
       const offers = rows.flatMap(b => b[15].filter(([code]) => code === task).map(([, cost]) => ({cost, cap: b[16]})));
@@ -648,9 +667,9 @@
       if (!offers.length) continue;
       const costs = offers.map(o => o.cost);
       const min = Math.min(...costs), max = Math.max(...costs);
-      button.querySelector('.task-label').textContent = `${taskNames[task]} · ${min === max ? min : min + '–' + max}`;
+      button.querySelector('.task-label').textContent = `${taskName(task)} · ${min === max ? min : min + '–' + max}`;
       button.disabled = taskBusy || scenarioBusy || snapshot.finished || !offers.some(o =>
-        snapshot.resources[activeTeam] >= o.cost && (task === 3 || task === 4 || teamUnits < o.cap));
+        snapshot.resources[activeTeam] >= o.cost && (!isSpawn(task) || teamUnits < o.cap));
     }
     const cancel = document.getElementById('cancel-task');
     cancel.hidden = !queue;
@@ -660,12 +679,37 @@
     remove.disabled = taskBusy || scenarioBusy || snapshot.finished;
     const visibleActions = taskButtons.filter(button => !button.hidden).length + Number(!cancel.hidden) + Number(!remove.hidden);
     emptyTaskSlots.forEach((slot, i) => { slot.hidden = i >= 9 - visibleActions; });
+    // Single-type selection uses exact definition slots. Mixed selection uses
+    // the union of the available actions to avoid cross-type slot collisions.
+    const exact = kind !== null && rows.some(b => b[15].some(o => o.length >= 3));
+    const setSlot = (element, slot) => {
+      if (!element.style) return;
+      element.style.gridColumn = slot === null ? '' : String(slot % 3 + 1);
+      element.style.gridRow = slot === null ? '' : String(Math.floor(slot / 3) + 1);
+    };
+    const occupied = new Set();
+    for (const button of taskButtons) {
+      const slot = exact && !button.hidden ? snapshot.taskStats?.[button.dataset.task]?.slot ??
+        rows.flatMap(b => b[15]).find(o => o[0] === Number(button.dataset.task))?.[2] : null;
+      setSlot(button, slot ?? null);
+      if (slot != null) occupied.add(slot);
+    }
+    for (const control of [cancel, remove]) {
+      let slot = 8;
+      if (exact && !control.hidden) { while (occupied.has(slot)) slot++; occupied.add(slot); }
+      setSlot(control, exact && !control.hidden ? slot : null);
+    }
+    if (exact) {
+      const holes = Array.from({length:9},(_,i) => i).filter(i => !occupied.has(i));
+      emptyTaskSlots.forEach((box,i) => { box.hidden = i >= holes.length; setSlot(box, holes[i] ?? null); });
+    } else emptyTaskSlots.forEach(box => setSlot(box,null));
+
   }
   function updateUnitInfo() {
     const panel = document.getElementById('unit-info');
     const unit = selected.size === 1 ? snapshot?.units.find(u => selected.has(u[0])) : null;
-    const cannon = unit?.[5] === 1;
-    const worker = unit?.[5] === 2;
+    const cannon = snapshot?.unitStats?.[unit?.[5]]?.splash;
+    const worker = snapshot?.unitStats?.[unit?.[5]]?.worker;
     const stats = unit && snapshot?.unitStats?.[unit[5]];
     panel.hidden = !unit || !stats || buildingKind !== null;
     if (!unit || !stats) return;
@@ -675,8 +719,37 @@
     document.getElementById('unit-hp-bar').style.width = `${fraction * 100}%`;
     document.getElementById('unit-speed').textContent = `Speed: ${unit[8]} / s · Vision: ${stats.vision}`;
     const attack = (label, a) => `${label}: ${a[0]} dmg · ${a[3]}–${a[1]} rng · ${a[2]}s`;
-    document.getElementById('unit-melee').textContent = worker ? `Cargo: ${unit[9]}/20` : stats.melee ? attack('Melee', stats.melee) : cannon ? 'Splash radius: 34 units' : '';
-    document.getElementById('unit-ranged').textContent = worker ? 'Collects resources and builds' : (cannon ? "AoE: 35 dmg · 200–400 rng · 3s" : stats.ranged ? attack('Ranged', stats.ranged) : '');
+    document.getElementById('unit-melee').textContent = worker ? `Cargo: ${unit[9]}/20` : stats.melee ? attack('Melee', stats.melee) : cannon ? 'Area damage' : '';
+    document.getElementById('unit-ranged').textContent = worker ? 'Collects resources and builds' : (stats.ranged ? attack(cannon ? "AoE" : "Ranged", stats.ranged) : "");
+    const abilities = document.getElementById('unit-abilities');
+    const data = snapshot.mobileAbilities?.[unit[0]];
+    const signature = JSON.stringify([unit[0],data?.offers,data?.queue,taskBusy,scenarioBusy,snapshot.finished]);
+    if (abilities.dataset.signature === signature) {
+      const cancel = abilities.querySelector('[data-cancel-upgrade]');
+      if (cancel && data?.queue.length) cancel.textContent = 'Cancel ' + taskName(data.queue[0]) + ' (' + (data.timer / snapshot.ticksPerSecond).toFixed(1) + 's)';
+      return;
+    }
+    abilities.dataset.signature = signature;
+    abilities.replaceChildren();
+    if (data) {
+      for (const [id,cost,slot,available] of data.offers) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.textContent = taskName(id) + ' · ' + cost;
+        button.style.gridColumn = String(slot%3+1); button.style.gridRow = String(Math.floor(slot/3)+1);
+        button.disabled = !available || taskBusy || scenarioBusy || snapshot.finished;
+        button.onclick = () => post('/api/building-task', {team:activeTeam,buildings:[unit[0]],count:1,task:id}).catch(report);
+        abilities.append(button);
+      }
+      if (data.queue.length) {
+        const cancel = document.createElement('button');
+        cancel.dataset.cancelUpgrade = '';
+        cancel.textContent = 'Cancel ' + taskName(data.queue[0]) + ' (' + (data.timer / snapshot.ticksPerSecond).toFixed(1) + 's)';
+        cancel.style.gridColumn = '1 / -1'; cancel.style.gridRow = '4';
+        cancel.onclick = () => post('/api/cancel-task',{team:activeTeam,buildings:[unit[0]],count:1}).catch(report);
+        abilities.append(cancel);
+      }
+    }
+
   }
   async function queueUnits(count, task = 0) {
     const rows = selectedBuildingRows();

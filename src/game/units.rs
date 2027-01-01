@@ -9,58 +9,28 @@ pub struct Unit;
 pub struct VisionRange(pub SimScalar);
 
 /// Stable unit identity, independent of weapons and research.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum UnitKind { Infantry, Cannon, Worker, Scout, Heavy, Ranged }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnitKind(pub u8);
 
+#[allow(non_upper_case_globals)]
 impl UnitKind {
+    pub const Infantry: Self = Self(0);
+    pub const Cannon: Self = Self(1);
+    pub const Worker: Self = Self(2);
+    pub const Scout: Self = Self(3);
+    pub const Heavy: Self = Self(4);
+    pub const Ranged: Self = Self(5);
     pub const ALL: [Self; 6] = [Self::Infantry, Self::Cannon, Self::Worker, Self::Scout, Self::Heavy, Self::Ranged];
-    pub fn name(self) -> &'static str { match self {
-        Self::Infantry => "Infantry", Self::Cannon => "Cannon", Self::Worker => "Worker",
-        Self::Scout => "Scout", Self::Heavy => "Heavy", Self::Ranged => "Ranged",
-    } }
-    pub fn radius(self) -> SimScalar { match self {
-        Self::Cannon => crate::s!(1.6) * crate::s!(2), Self::Scout => crate::s!(1.2),
-        Self::Heavy => crate::s!(2.4), _ => crate::s!(1.6),
-    } }
-    pub fn speed(self) -> SimScalar { match self {
-        Self::Cannon => crate::s!(10), Self::Scout => crate::s!(32),
-        Self::Heavy => crate::s!(14), Self::Ranged => crate::s!(18), _ => crate::s!(20),
-    } }
-    /// Sight range in world units, measured from the unit centre.
-    pub fn vision_range(self) -> SimScalar { match self {
-        Self::Infantry => crate::s!(80), Self::Cannon => crate::s!(440),
-        Self::Worker => crate::s!(64), Self::Scout => crate::s!(128),
-        Self::Heavy => crate::s!(64), Self::Ranged => crate::s!(96),
-    } }
-    pub fn health(self) -> SimScalar { match self {
-        Self::Scout => crate::s!(55), Self::Heavy => crate::s!(220),
-        Self::Ranged => crate::s!(75), _ => crate::s!(100),
-    } }
-    pub fn mass(self) -> SimScalar { match self {
-        Self::Cannon => crate::s!(4), Self::Heavy => crate::s!(3),
-        Self::Scout => crate::s!(0.65), _ => crate::s!(1),
-    } }
-    pub fn weapons(self) -> super::Weapons {
-        use super::{Attack, Ranged, Weapons};
-        use crate::s;
-        let melee = |damage, reload| Attack { damage, reload, min_range: s!(0), range: s!(1) };
-        match self {
-            Self::Infantry => crate::example::TEST_UNIT_WEAPONS,
-            Self::Cannon => crate::example::CANNON_WEAPONS,
-            Self::Worker => Weapons::default(),
-            Self::Scout => Weapons::new(Some(melee(s!(4), 12)), None),
-            Self::Heavy => Weapons::new(Some(melee(s!(15), 14)), None),
-            Self::Ranged => Weapons::new(None, Some(Ranged {
-                attack: Attack { damage: s!(12), reload: 24, min_range: s!(2), range: s!(64) },
-                speed: s!(120), radius: s!(0.4), ttl: 16,
-            })),
-        }
-    }
-    pub(super) fn rank(self) -> u8 { match self {
-        Self::Heavy => 0, Self::Infantry => 1, Self::Scout => 2,
-        Self::Ranged => 3, Self::Cannon => 4, Self::Worker => 5,
-    } }
+    pub fn stats(self) -> &'static super::UnitStats { super::stats().unit(self).expect("unit kind") }
+    fn movement(self) -> &'static super::MovementStats { self.stats().movement.as_ref().expect("mobile unit") }
+    pub fn name(self) -> &'static str { &self.stats().display_name }
+    pub fn radius(self) -> SimScalar { self.movement().radius }
+    pub fn speed(self) -> SimScalar { self.movement().speed }
+    pub fn vision_range(self) -> SimScalar { self.stats().vision }
+    pub fn health(self) -> SimScalar { self.stats().hp }
+    pub fn mass(self) -> SimScalar { self.movement().mass }
+    pub fn weapons(self) -> super::Weapons { self.stats().weapons }
+    pub(super) fn rank(self) -> u8 { self.movement().formation_rank }
 }
 
 #[derive(hecs::Bundle)]

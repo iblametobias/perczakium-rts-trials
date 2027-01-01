@@ -1,73 +1,19 @@
 //! The demo scenario shared by the binaries: the test unit, the test world and its starting config
 
 use crate::{
-    game::{
-        Attack, BuildingType, Collider, Command, Game, Health, KineticBody, Mass, Position, PreviousPosition,
-        Ranged, Resistance, Rotation, Tasks, TeamMember, Thrust, Unit, Velocity, VisionRange, Weapons,
-    },
+    game::{BuildingType, Collider, Command, Game, TeamMember},
+
     map::Tile,
     s,
     sim_math::{SimScalar, SimVec2},
 };
 
-// Original acceleration law: -ln(1 - 0.95) / 0.5 = 2 ln(20).
-// Precomputed decimal constant, quantized directly to Q48.16.
-const TEST_UNIT_MASS: Mass = Mass(s!(1));
+// Reference geometry for broad-phase tuning, not entity stats.
 pub const TEST_UNIT_SPEED: SimScalar = s!(20);
-pub(crate) const TEST_UNIT_RESISTANCE: SimScalar = s!(5.99146454710798198687);
 pub(crate) const TEST_UNIT_COLLIDER: Collider = Collider { radius: s!(1.6) };
 
-pub const TEST_UNIT_HEALTH: Health = Health::full(s!(100));
-pub const TEST_UNIT_WEAPONS: Weapons = Weapons::new(
-    Some(Attack {
-        damage: s!(8),
-        reload: 10,
-        min_range: s!(0),
-        range: s!(1),
-    }),
-    Some(Ranged {
-        attack: Attack {
-            damage: s!(5),
-            reload: 30,
-            min_range: s!(4),
-            range: s!(40),
-        },
-        speed: s!(80),
-        radius: s!(0.4),
-        ttl: 12,
-    }),
-);
-
-pub const CANNON_WEAPONS: Weapons = Weapons::new(None, Some(Ranged {
-        attack: Attack { damage: s!(35), reload: 60, min_range: s!(200), range: s!(400) },
-        speed: s!(400), radius: s!(0.4), ttl: 30,
-    })).with_splash();
-
-pub(crate) fn test_unit_builder(pos: SimVec2, team: TeamMember) -> hecs::EntityBuilder {
-    let mut builder = hecs::EntityBuilder::new();
-    builder
-        .add(Unit)
-        .add(crate::game::UnitKind::Infantry)
-        .add(VisionRange(crate::game::UnitKind::Infantry.vision_range()))
-        .add_bundle(KineticBody {
-            c_position: Position(pos),
-            p_position: PreviousPosition(pos),
-            c_velocity: Velocity::default(),
-            mass: TEST_UNIT_MASS,
-        })
-        .add(TEST_UNIT_COLLIDER)
-        .add(Tasks::default())
-        .add(Rotation::default())
-        .add_bundle((
-            Thrust(TEST_UNIT_RESISTANCE.strict_mul(TEST_UNIT_SPEED)),
-            Resistance(TEST_UNIT_RESISTANCE),
-        ))
-        .add(team)
-        .add(TEST_UNIT_HEALTH)
-        .add(TEST_UNIT_WEAPONS);
-
-    builder
-}
+#[cfg(test)]
+use crate::game::{Unit, Position};
 
 pub const TEAM_COUNT: usize = 4;
 pub fn fresh_seed() -> u64 {

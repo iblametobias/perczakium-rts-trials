@@ -67,7 +67,12 @@ impl Client {
 
         while let Some(bytes) = self.renet.receive_message(DefaultChannel::ReliableOrdered) {
             match ServerMessage::decode(&bytes).ok_or("malformed server message")? {
-                ServerMessage::Start(start) => self.start = Some(start),
+                ServerMessage::Start(start) => {
+                    if start.ruleset != crate::game::stats().fingerprint {
+                        return Err("server and client unit stats differ; use the same data/units.json".into());
+                    }
+                    self.start = Some(start);
+                }
                 ServerMessage::Frame(frame) => self.frames.push_back(frame),
                 ServerMessage::Desync { tick } => self.desync = Some(tick),
             }

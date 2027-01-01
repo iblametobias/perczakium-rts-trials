@@ -1,0 +1,302 @@
+[
+  {
+    "id": 0,
+    "name": "infantry",
+    "hp": 100,
+    "vision": 80,
+    "movement": {
+      "radius": 1.6,
+      "speed": 20,
+      "mass": 1,
+      "resistance": 6,
+      "formation_rank": 1,
+      "speed_research_multiplier": 1.5
+    },
+    "attack": [
+      {
+        "type": "melee",
+        "damage": 8,
+        "reload": 10,
+        "range": {
+          "min": 0,
+          "max": 1
+        }
+      },
+      {
+        "type": "ranged",
+        "damage": 5,
+        "reload": 30,
+        "range": {
+          "min": 4,
+          "max": 40
+        },
+        "projectile": {
+          "speed": 80,
+          "radius": 0.4,
+          "ttl": 12
+        }
+      }
+    ],
+    "abilities": []
+  },
+  {
+    "id": 1,
+    "name": "cannon",
+    "hp": 100,
+    "vision": 440,
+    "movement": {
+      "radius": 3.20001220703125,
+      "speed": 10,
+      "mass": 4,
+      "resistance": 6,
+      "formation_rank": 4,
+      "speed_research_multiplier": 1
+    },
+    "attack": [
+      {
+        "type": "ranged",
+        "damage": 35,
+        "reload": 60,
+        "range": {
+          "min": 200,
+          "max": 400
+        },
+        "projectile": {
+          "speed": 400,
+          "radius": 0.4,
+          "ttl": 30
+        },
+        "splash": true
+      }
+    ],
+    "abilities": []
+  },
+  {
+    "id": 2,
+    "name": "worker",
+    "hp": 100,
+    "vision": 64,
+    "movement": {
+      "radius": 1.6,
+      "speed": 20,
+      "mass": 1,
+      "resistance": 6,
+      "formation_rank": 5,
+      "worker": true,
+      "speed_research_multiplier": 1
+    },
+    "attack": [],
+    "abilities": []
+  },
+  {
+    "id": 3,
+    "name": "scout",
+    "hp": 55,
+    "vision": 128,
+    "movement": {
+      "radius": 1.2,
+      "speed": 32,
+      "mass": 0.65,
+      "resistance": 6,
+      "formation_rank": 2,
+      "speed_research_multiplier": 1.5
+    },
+    "attack": [
+      {
+        "type": "melee",
+        "damage": 4,
+        "reload": 12,
+        "range": {
+          "min": 0,
+          "max": 1
+        }
+      }
+    ],
+    "abilities": []
+  },
+  {
+    "id": 4,
+    "name": "heavy",
+    "hp": 220,
+    "vision": 64,
+    "movement": {
+      "radius": 2.4,
+      "speed": 14,
+      "mass": 3,
+      "resistance": 6,
+      "formation_rank": 0,
+      "speed_research_multiplier": 1.5
+    },
+    "attack": [
+      {
+        "type": "melee",
+        "damage": 15,
+        "reload": 14,
+        "range": {
+          "min": 0,
+          "max": 1
+        }
+      }
+    ],
+    "abilities": []
+  },
+  {
+    "id": 5,
+    "name": "ranged",
+    "hp": 75,
+    "vision": 96,
+    "movement": {
+      "radius": 1.6,
+      "speed": 18,
+      "mass": 1,
+      "resistance": 6,
+      "formation_rank": 3,
+      "speed_research_multiplier": 1.5
+    },
+    "attack": [
+      {
+        "type": "ranged",
+        "damage": 12,
+        "reload": 24,
+        "range": {
+          "min": 2,
+          "max": 64
+        },
+        "projectile": {
+          "speed": 120,
+          "radius": 0.4,
+          "ttl": 16
+        }
+      }
+    ],
+    "abilities": []
+  },
+  {
+    "id": 6,
+    "name": "warehouse",
+    "hp": 300,
+    "building": {
+      "footprint": 4,
+      "cost": 80,
+      "time": 100
+    },
+    "attack": [],
+    "abilities": []
+  },
+  {
+    "id": 7,
+    "name": "producer",
+    "hp": 500,
+    "building": {
+      "footprint": 4,
+      "cost": 120,
+      "time": 160,
+      "rally": true
+    },
+    "attack": [],
+    "abilities": [
+      {
+        "id": 0,
+        "ui_slot": 0,
+        "priority": 1,
+        "time": 60,
+        "cost": 20,
+        "spawn": "infantry"
+      },
+      {
+        "id": 5,
+        "ui_slot": 1,
+        "priority": 1,
+        "time": 50,
+        "cost": 25,
+        "spawn": "scout"
+      },
+      {
+        "id": 6,
+        "ui_slot": 2,
+        "priority": 1,
+        "time": 120,
+        "cost": 55,
+        "spawn": "heavy"
+      },
+      {
+        "id": 7,
+        "ui_slot": 3,
+        "priority": 1,
+        "time": 90,
+        "cost": 40,
+        "spawn": "ranged"
+      },
+      {
+        "id": 1,
+        "ui_slot": 5,
+        "priority": 2,
+        "time": 240,
+        "cost": 600,
+        "requires": [
+          "unlock_cannon"
+        ],
+        "spawn": "cannon"
+      },
+      {
+        "id": 3,
+        "ui_slot": 6,
+        "priority": 1,
+        "time": 300,
+        "cost": 180,
+        "technology": "speed"
+      },
+      {
+        "id": 4,
+        "ui_slot": 5,
+        "priority": 1,
+        "time": 400,
+        "cost": 250,
+        "technology": "unlock_cannon"
+      }
+    ]
+  },
+  {
+    "id": 8,
+    "name": "headquarters",
+    "hp": 2000,
+    "building": {
+      "footprint": 8,
+      "cost": 0,
+      "time": 160
+    },
+    "attack": [],
+    "abilities": [
+      {
+        "id": 2,
+        "ui_slot": 0,
+        "priority": 1,
+        "time": 60,
+        "cost": 30,
+        "spawn": "worker"
+      }
+    ]
+  },
+  {
+    "id": 9,
+    "name": "tower",
+    "hp": 650,
+    "building": {
+      "footprint": 4,
+      "cost": 150,
+      "time": 180
+    },
+    "attack": [
+      {
+        "type": "direct",
+        "damage": 18,
+        "reload": 20,
+        "range": {
+          "min": 0,
+          "max": 80
+        }
+      }
+    ],
+    "abilities": []
+  }
+]

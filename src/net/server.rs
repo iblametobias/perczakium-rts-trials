@@ -183,6 +183,7 @@ impl Relay {
                 config: self.config,
                 players: self.players,
                 seed,
+                ruleset: crate::game::stats().fingerprint,
             });
             self.renet
                 .send_message(id, DefaultChannel::ReliableOrdered, message.encode());

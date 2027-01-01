@@ -165,3 +165,6 @@ body.touch #build-panel kbd { display: none; }
 /* Nine contextual task slots, including noninteractive empty boxes. */
 .empty-task-slot { min-height: 48px; border: 1px solid #3a4957; border-radius: 6px; background: #222e39; opacity: .35; }
 .build-options { grid-auto-rows: 1fr; }
+
+#unit-abilities { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+#unit-abilities:empty { display: none; }

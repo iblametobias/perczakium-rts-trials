@@ -8,7 +8,7 @@ use std::{
 
 use perczakium_rts_trials::{
     example::{Config, TEAM_COUNT, TestWorld},
-    game::{Building, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit, UnitKind},
+    game::{Building, BuildingTask, BuildingType, Command, Health, Position, TeamMember, Unit},
     map::Tile,
     sim_math::{SimScalar, SimVec2, TICKS_PER_SECOND},
 };
@@ -124,7 +124,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
             position.0.x.to_num::<f32>(),
             position.0.y.to_num::<f32>(),
             health.map_or(1.0, |h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
-            state.world.game.unit_kind(entity) as u8,
+            state.world.game.unit_kind(entity).0,
             rotation.forward.x.to_num::<f32>(), rotation.forward.y.to_num::<f32>(),
             state.world.game.unit_speed(entity).unwrap_or_default().to_num::<f32>(), worker.map_or(0, |w| w.cargo),
         ));
@@ -173,10 +173,9 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let rally = b.rally.map_or("null".to_owned(), |p| format!("[{},{}]", p.x.to_num::<f32>(), p.y.to_num::<f32>()));
         let hp = b.health.current.to_num::<f32>();
         let max_hp = b.health.max.to_num::<f32>();
-        let queue = b.tasks.iter().map(|task| (*task as u8).to_string()).collect::<Vec<_>>().join(",");
-        let offers = BuildingTask::MENU_ORDER.into_iter()
-            .filter(|&task| state.world.game.building_task_available(b.team, b.id, task))
-            .map(|task| format!("[{},{}]", task as u8, b.task_cost(task))).collect::<Vec<_>>().join(",");
+        let queue = b.tasks.iter().map(|task| task.0.to_string()).collect::<Vec<_>>().join(",");
+        let offers = state.world.game.available_abilities(b.team,b.id).into_iter()
+            .map(|task| format!("[{},{},{}]", task.0, b.task_cost(task), task.stats().ui_slot)).collect::<Vec<_>>().join(",");
         let cap = b.unit_cap(state.world.game.building_unit_cap);
         let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}],[{offers}],{cap}]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
     }
@@ -186,23 +185,46 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let _ = write!(json,"[{},{},{}]",d.position.x.to_num::<f32>(),d.position.y.to_num::<f32>(),d.remaining);
     }
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
-    let stats = UnitKind::ALL.map(|kind| {
+    let stats: serde_json::Map<String, serde_json::Value> = perczakium_rts_trials::game::stats().units().filter(|s| s.movement.is_some()).map(|s| {
+        let kind = s.id;
         let w = kind.weapons();
         let attack = |a: perczakium_rts_trials::game::Attack| format!("[{},{},{},{}]", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / TICKS_PER_SECOND as f32, a.min_range.to_num::<f32>());
         let melee = w.melee.map_or("null".to_owned(), attack);
         let ranged = w.ranged.map_or("null".to_owned(), |r| attack(r.attack));
-        format!("{{\"name\":\"{}\",\"maxHp\":{},\"radius\":{},\"vision\":{},\"melee\":{},\"ranged\":{}}}", kind.name(), kind.health().to_num::<f32>(), kind.radius().to_num::<f32>(), kind.vision_range().to_num::<f32>(), melee, ranged)
-    }).join(",");
+        let data = serde_json::json!({"name":kind.name(),"maxHp":kind.health().to_num::<f32>(),
+            "radius":kind.radius().to_num::<f32>(),"vision":kind.vision_range().to_num::<f32>(),
+            "splash":w.splash,"worker":s.movement.as_ref().unwrap().worker,
+            "melee":serde_json::from_str::<serde_json::Value>(&melee).unwrap(),
+            "ranged":serde_json::from_str::<serde_json::Value>(&ranged).unwrap()});
+        (kind.0.to_string(),data)
+    }).collect();
+    let stats = serde_json::Value::Object(stats);
+    let registry = perczakium_rts_trials::game::stats();
+    let task_stats: serde_json::Map<String, serde_json::Value> = registry.abilities().map(|a|
+        (a.id.0.to_string(), serde_json::json!({"name":a.id.name(),"spawn":a.id.is_unit(),"slot":a.ui_slot,"time":a.time,"priority":a.priority}))).collect();
+    let task_stats = serde_json::Value::Object(task_stats);
+    let building_stats = [BuildingType::Warehouse,BuildingType::Producer,BuildingType::Headquarters,BuildingType::Tower].map(|b|
+        serde_json::json!({"name":b.name(),"cost":b.cost(),"size":b.footprint().to_num::<f32>()}));
+    let building_stats = serde_json::json!(building_stats);
+    let mut mobile_abilities = serde_json::Map::new();
+    for (id,member,production) in state.world.game.entities.query::<(hecs::Entity,&TeamMember,&perczakium_rts_trials::game::Production)>().with::<&Unit>().iter() {
+        let offers: Vec<_> = state.world.game.available_abilities(member.0,id).into_iter().map(|t|
+            serde_json::json!([t.0,t.stats().cost,t.stats().ui_slot,state.world.game.can_queue_task(member.0,id,t)])).collect();
+        let queue: Vec<_> = production.tasks.iter().map(|t| t.0).collect();
+        mobile_abilities.insert(id.to_bits().get().to_string(),serde_json::json!({"offers":offers,"queue":queue,"timer":production.timer}));
+    }
+    let mobile_abilities = serde_json::Value::Object(mobile_abilities);
+
     let winner = state.world.game.winner().and_then(|t| state.world.teams.iter().position(|&id| id == t)).map_or("null".to_owned(), |i| i.to_string());
     let active = state.world.teams.map(|t| state.world.game.is_active(t).to_string()).join(",");
     let finished = state.world.game.match_finished();
     let _ = write!(
         json,
-        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":[{stats}],\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
+        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":{stats},\"taskStats\":{task_stats},\"buildingStats\":{building_stats},\"mobileAbilities\":{mobile_abilities},\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
         state.sandbox, Building::size().to_num::<f32>(),
         resources.join(","), state.world.game.building_unit_cap,
-        Building::TOWER_DAMAGE.to_num::<f32>(), Building::TOWER_RANGE.to_num::<f32>(),
-        Building::TOWER_RELOAD as f32 / TICKS_PER_SECOND as f32
+        Building::tower_attack().damage.to_num::<f32>(), Building::tower_attack().range.to_num::<f32>(),
+        Building::tower_attack().reload as f32 / TICKS_PER_SECOND as f32
     );
     json
 }

@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000d;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000e;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -17,6 +17,7 @@ pub struct Start {
     pub config: Config,
     pub players: usize,
     pub seed: u64,
+    pub ruleset: u64,
 }
 
 pub(super) struct Frame {
@@ -79,6 +80,7 @@ impl ServerMessage {
                 out.push(start.player as u8);
                 out.push(start.players as u8);
                 put_u64(&mut out, start.seed);
+                put_u64(&mut out, start.ruleset);
                 for value in [
                     start.config.width,
                     start.config.height,
@@ -111,7 +113,7 @@ impl ServerMessage {
                 let player = r.u8()? as usize;
                 let players = r.u8()? as usize;
                 if !(1..=crate::example::TEAM_COUNT).contains(&players) || player >= players { return None; }
-                Self::Start(Start { player, players, seed:r.u64()?, config: Config {
+                Self::Start(Start { player, players, seed:r.u64()?, ruleset:r.u64()?, config: Config {
                     width: r.i32()?, height: r.i32()?, units_per_team:r.i32()?,
                 }})
             },
@@ -192,14 +194,14 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             out.push(7);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
-            out.push(*task as u8);
+            out.push(task.0);
             out.push(*count);
         }
         Command::QueueBuildingTask { team, building, task } => {
             out.push(6);
             put_u64(out, team.to_bits().get());
             put_u64(out, building.to_bits().get());
-            out.push(*task as u8);
+            out.push(task.0);
         }
         Command::PlaceBuilding { team, center, kind } => {
             out.push(5);
@@ -435,8 +437,8 @@ mod gameplay3_tests {
             let bytes = ClientMessage::Command(command).encode();
             assert_eq!(ClientMessage::decode(&bytes).unwrap().encode(), bytes);
         }
-        let bytes = ServerMessage::Start(Start { player:1, players:2, seed:42, config:Config::default() }).encode();
+        let bytes = ServerMessage::Start(Start { player:1, players:2, seed:42, ruleset:123, config:Config::default() }).encode();
         let Some(ServerMessage::Start(start)) = ServerMessage::decode(&bytes) else { panic!("missing start") };
-        assert_eq!((start.player, start.players, start.seed), (1,2,42));
+        assert_eq!((start.player, start.players, start.seed, start.ruleset), (1,2,42,123));
     }
 }
