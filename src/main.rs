@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{SocketAddr, ToSocketAddrs},
+    sync::mpsc,
 };
 
 use macroquad::{
@@ -25,38 +25,48 @@ use perczakium_rts_trials::{
     update_manager::UpdateManager,
 };
 
-const USAGE: &str = "usage: [--sandbox | --host [players] | --join address[:port]]";
+mod menu;
+use menu::{Launch, MainMenu};
 
-/// `--host` also returns the server, which stops when dropped
-fn connect() -> Result<(Option<Server>, Option<Client>), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        [] | ["--sandbox"] => Ok((None, None)),
-        ["--host", rest @ ..] if rest.len() <= 1 => {
-            let players = rest.first().map_or(Ok(2), |n| n.parse()).ok();
-            let players = players
-                .filter(|n| (1..=TEAM_COUNT).contains(n))
-                .ok_or(USAGE)?;
+/// The host server lives for the duration of a session, and stops when dropped.
+async fn connect(
+    launch: &Launch,
+    fullscreen: &mut bool,
+) -> Result<Option<(Option<Server>, Option<Client>)>, String> {
+    match launch {
+        Launch::Offline | Launch::Sandbox => Ok(Some((None, None))),
+        Launch::Host(players) => {
             let server = Server::spawn(
                 ([0, 0, 0, 0], DEFAULT_PORT).into(),
-                players,
+                *players,
                 Config::default(),
             )
             .map_err(|e| e.to_string())?;
             let client = Client::connect(([127, 0, 0, 1], DEFAULT_PORT).into())?;
-            Ok((Some(server), Some(client)))
+            Ok(Some((Some(server), Some(client))))
         }
-        ["--join", address] => {
-            let address = address
-                .to_socket_addrs()
-                .or_else(|_| (*address, DEFAULT_PORT).to_socket_addrs())
-                .map_err(|e| e.to_string())?
-                .find(SocketAddr::is_ipv4)
-                .ok_or("no IPv4 address")?;
-            Ok((None, Some(Client::connect(address)?)))
+        Launch::Join(address) => {
+            // DNS may block. Do not freeze the window while resolving a hostname.
+            let (sender, receiver) = mpsc::channel();
+            let address = address.clone();
+            let _ = std::thread::spawn(move || {
+                let _ = sender.send(menu::resolve_address(&address));
+            });
+            loop {
+                if input::is_quit_requested()
+                    || menu::waiting("Connecting", "Resolving server address...", fullscreen)
+                {
+                    return Ok(None);
+                }
+                match receiver.try_recv() {
+                    Ok(address) => return Ok(Some((None, Some(Client::connect(address?)?)))),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Address lookup failed".into());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => macroquad::window::next_frame().await,
+                }
+            }
         }
-        _ => Err(USAGE.into()),
     }
 }
 
@@ -168,31 +178,79 @@ fn read_input(bindings: &mut Keybinds) -> InputFrame {
 async fn main() {
     input::prevent_quit();
 
-    #[allow(unused_assignments)]
-    let mut display_size = Vec2::ZERO;
-    let mut fullscreen = false;
-
-    let (_server, mut net) = match connect() {
-        Ok(session) => session,
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut direct = match Launch::from_args(&args) {
+        Ok(launch) => launch,
         Err(error) => return eprintln!("{error}"),
     };
-
+    let interactive = direct.is_none();
+    let mut menu = MainMenu::default();
+    let mut fullscreen = false;
     let mut bindings = match Keybinds::load() {
         Ok(bindings) => bindings,
         Err(error) => return eprintln!("keybinds.json: {error}"),
     };
+    loop {
+        let launch = match direct.take() {
+            Some(launch) => launch,
+            None => match menu.show(&mut fullscreen).await {
+                Some(launch) => launch,
+                None => return,
+            },
+        };
+        bindings.reset();
+        if let Err(error) = run_session(&launch, &mut bindings, &mut fullscreen).await {
+            eprintln!("{error}");
+            menu.error = Some(error);
+        }
+        if !interactive || input::is_quit_requested() {
+            return;
+        }
+        // Discard text typed in game before returning to the address editor.
+        while input::get_char_pressed().is_some() {}
+        // Do not pass the Escape/cancel click from a session back to the menu.
+        macroquad::window::next_frame().await;
+    }
+}
+
+async fn run_session(
+    launch: &Launch,
+    bindings: &mut Keybinds,
+    fullscreen: &mut bool,
+) -> Result<(), String> {
+    let Some((_server, mut net)) = connect(launch, fullscreen).await? else {
+        return Ok(());
+    };
+    #[allow(unused_assignments)]
+    let mut display_size = Vec2::ZERO;
     let mut config = Config::default();
     let mut player = None;
-    let mut players = 4;
+    let mut players = TEAM_COUNT;
     let mut seed = perczakium_rts_trials::example::fresh_seed();
     if let Some(client) = &mut net {
+        let (title, message) = match launch {
+            Launch::Host(players) => (
+                "Hosting game",
+                format!("Waiting for {players} total players on UDP {DEFAULT_PORT}..."),
+            ),
+            Launch::Join(address) => (
+                "Joining game",
+                format!("Connecting to {address} / waiting for players..."),
+            ),
+            _ => unreachable!(),
+        };
         loop {
-            if input::is_quit_requested() || read_input(&mut bindings).has("cancel") {
-                return;
+            if input::is_quit_requested()
+                || read_input(bindings).has("cancel")
+                || menu::waiting(title, &message, fullscreen)
+            {
+                return Ok(());
             }
-            if let Err(error) = client.poll().and_then(|()| client.flush()) {
-                return eprintln!("connection failed: {error}");
-            }
+            client
+                .poll()
+                .and_then(|()| client.flush())
+                .map_err(|error| format!("Connection failed: {error}"))?;
             if let Some(start) = client.start() {
                 config = start.config;
                 player = Some(start.player);
@@ -200,12 +258,12 @@ async fn main() {
                 seed = start.seed;
                 break;
             }
-            text::draw_text("Waiting for players...", 22.0, 40.0, 30.0, colors::WHITE);
-            macroquad::window::next_frame().await
+            macroquad::window::next_frame().await;
         }
     }
+    bindings.reset();
     let mut net_error = None;
-    let sandbox = std::env::args().any(|a| a == "--sandbox");
+    let sandbox = matches!(launch, Launch::Sandbox);
 
     let mut scene = TestWorld::with_players(config, players, seed);
     let map_border = to_screen(scene.border);
@@ -241,7 +299,8 @@ async fn main() {
     loop {
         display_size = macroquad::miniquad::window::screen_size().into();
 
-        let frame = read_input(&mut bindings);
+        let frame = read_input(bindings);
+        while input::get_char_pressed().is_some() {}
         let cancel = frame.has("cancel") && (placement.is_some() || frame.cancelled_prefix);
         if frame.has("debug") {
             debug = !debug;
@@ -261,8 +320,8 @@ async fn main() {
         }
 
         if frame.has("fullscreen") || frame.has("fullscreen_alt") {
-            fullscreen = !fullscreen;
-            macroquad::miniquad::window::set_fullscreen(fullscreen);
+            *fullscreen = !*fullscreen;
+            macroquad::miniquad::window::set_fullscreen(*fullscreen);
         }
 
         for (action, team) in [
@@ -836,6 +895,7 @@ async fn main() {
 
         macroquad::window::next_frame().await
     }
+    Ok(())
 }
 
 fn build_buttons(display: Vec2) -> [(Rect, Option<BuildingType>); 9] {

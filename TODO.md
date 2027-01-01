@@ -58,7 +58,8 @@ The priority is a complete multiplayer gameplay loop: gather resources, build a 
 - [x] Control groups and additional keyboard shortcuts
 - [x] Native and browser commands for hold, patrol, tower placement and queue cancellation
 - [x] Restrict debug map editing and target cycling to explicit offline sandbox sessions
-- [ ] Main menu, host/join screen and match settings
+- [x] Native main menu and host/join screens (existing CLI options)
+- [ ] Additional match settings
 - [ ] Use egui for debugging, profiling and settings if needed
 - [ ] Keep HUD layout and input independent of the future rendering backend
 

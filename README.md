@@ -1,3 +1,9 @@
+## Native main menu
+
+Run `cargo run --release` to open the main menu. Choose Offline (normal local game), Sandbox (debug tools), Host game (1–4 total players, including the host) or Join game (hostname or IPv4, optional port). The menu keeps your selection and address when returning from a game or cancelling a connection. Escape returns to the menu from a menu-launched session, unless it first cancels placement or a pending key sequence. F11 toggles fullscreen.
+
+For direct launch, use `--offline`, `--sandbox`, `--host [players]` or `--join address[:port]`. Direct CLI sessions still exit on Escape.
+
 ## Controls
 
 | Key / Input | Action |
@@ -28,7 +34,7 @@
 | `G` / `P` / `T` | Choose Warehouse / Producer / Tower (also in the building palette) |
 | Left click in placement mode | Place the selected building |
 | Right click / Escape in placement mode | Cancel placement |
-| `Escape`/`Quit` | Cancel a pending sequence or exit and print profiler statistics |
+| `Escape`/`Quit` | Cancel a pending sequence, return to the menu (or exit a CLI session) and print profiler statistics |
 
 ## Keybind configuration
 
