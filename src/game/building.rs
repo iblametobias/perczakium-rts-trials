@@ -227,7 +227,7 @@ impl Game {
             b.construction.hash(hash);
             let health = self.entities.get::<&Health>(b.id).expect("building health");
             health.current.to_bits().hash(hash);
-            health.max.to_bits().hash(hash);
+            health.max.to_bits().hash(hash); health.armor.to_bits().hash(hash);
             let production = self.entities.get::<&Production>(b.id).ok();
             production.is_some().hash(hash);
             if let Some(p) = production {
@@ -302,9 +302,9 @@ impl Game {
         if min.x < s!(0) || min.y < s!(0) || max.x > self.map_border.x || max.y > self.map_border.y {
             return false;
         }
-        if self.economy_state.deposits.iter().any(|d| d.remaining != 0 && d.position == d.position.clamp(min,max)) { return false; }
+        if self.economy_state.deposits.iter().any(|d| d.remaining != 0 && (d.position == d.position.clamp(min,max) || d.access.is_some_and(|p| p==p.clamp(min,max)))) { return false; }
         let first = self.map.tiles.position_to_tile(min);
-        if !(0..side).all(|y| (0..side).all(|x| self.map.is_open(first + ivec2(x, y)))) {
+        if !(0..side).all(|y| (0..side).all(|x| self.map.tiles.get(first + ivec2(x, y)) == Some(&Tile::Open))) {
             return false;
         }
         self.entities.query::<(&Position, &Collider)>().iter().all(|(pos, col)| {
@@ -369,7 +369,7 @@ impl Game {
     pub(super) fn damage_building(&mut self, id: Entity, damage: SimScalar) {
         if !self.entities.satisfies::<&Building>(id) { return; }
         let health = self.entities.query_one_mut::<&mut Health>(id).expect("building health");
-        health.current = (health.current - damage).max(s!(0));
+        health.apply_damage(damage);
         if health.current > s!(0) { return; }
         self.remove_building(id);
     }
@@ -454,13 +454,18 @@ impl Game {
         self.available_abilities(team,id).contains(&task)
     }
 
+    pub fn task_ore_cost(&self, task: BuildingTask) -> u32 {
+        if matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon") && self.economy_state.initial_ore>0 { return (self.economy_state.initial_ore / 20).max(1); }
+        task.stats().ore_cost
+    }
+
     pub fn can_queue_task(&self, team: Entity, id: Entity, task: BuildingTask) -> bool {
         if !self.building_task_available(team, id, task) { return false; }
         let (base, cap) = match self.task_context(id) {
             BuildingKind::Producer { cost, unit_cap, .. } => (cost, unit_cap),
             _ => (BuildingTask::MakeUnit.stats().cost, self.building_unit_cap),
         };
-        self.resources(team) >= task.cost(base)
+        self.resources(team) >= task.cost(base) && self.ore(team) >= self.task_ore_cost(task)
             && (!task.is_unit() || self.committed_units(team) < cap as usize)
     }
 
@@ -475,7 +480,8 @@ impl Game {
                 }) else { break };
             let kind = self.task_context(id);
             let base = match kind { BuildingKind::Producer { cost, .. } => cost, _ => BuildingTask::MakeUnit.stats().cost };
-            self.entities.get::<&mut Resources>(team).unwrap().0 -= task.cost(base);
+            let ore=self.task_ore_cost(task);
+            { let mut r=self.entities.get::<&mut Resources>(team).unwrap(); r.0-=task.cost(base); r.1-=ore; }
             let p = self.entities.query_one_mut::<&mut Production>(id).expect("production");
             if p.tasks.is_empty() { p.timer = task.duration(kind); }
             p.tasks.push_back(task);
@@ -497,16 +503,20 @@ impl Game {
         for id in ids {
             if !self.entities.get::<&TeamMember>(id).is_ok_and(|t| t.0 == team) { continue; }
             let kind = self.task_context(id);
+            let initial_ore=self.economy_state.initial_ore;
             let Ok(p) = self.entities.query_one_mut::<&mut Production>(id) else { continue };
             let base = match kind { BuildingKind::Producer { cost, .. } => cost, _ => BuildingTask::MakeUnit.stats().cost };
             let mut refund = 0u32;
+            let mut ore_refund=0u32;
             for _ in 0..count.min(10) {
                 let Some(task) = p.tasks.pop_back() else { break };
                 refund = refund.saturating_add(task.cost(base));
+                let ore=if initial_ore>0 && matches!(&task.stats().action, super::AbilityAction::Technology(t) if t=="unlock_cannon") { (initial_ore/20).max(1) } else { task.stats().ore_cost };
+                ore_refund=ore_refund.saturating_add(ore);
             }
             if p.tasks.is_empty() { p.timer = 0; }
             let mut resources = self.entities.get::<&mut Resources>(team).unwrap();
-            resources.0 = resources.0.saturating_add(refund);
+            resources.0 = resources.0.saturating_add(refund); resources.1=resources.1.saturating_add(ore_refund);
         }
     }
 
@@ -634,6 +644,7 @@ mod tests {
         assert!(!game.building_task_available(team, id, BuildingTask::MakeWorker));
         assert!(!game.building_task_available(team, id, BuildingTask::MakeCannon));
         game.set_starting_resources(team, 1000);
+        game.set_starting_ore(team,1000);
         assert!(game.queue_building_task(team, id, BuildingTask::UnlockCannon));
         assert!(!game.building_task_available(team, id, BuildingTask::UnlockCannon));
         game.cancel_building_tasks(team, &[id], 1);
@@ -662,7 +673,7 @@ mod tests {
         let before = game.state_hash();
         game.damage_building(id, s!(10));
         assert_ne!(before, game.state_hash());
-        assert_eq!(game.entities.get::<&Health>(entity).unwrap().current, s!(290));
+        assert_eq!(game.entities.get::<&Health>(entity).unwrap().current, s!(291));
 
         game.delete_buildings(team, &[id]);
         assert!(!game.entities.contains(entity));
@@ -837,7 +848,7 @@ mod tests {
         assert_eq!(units(&game), 0);
         assert_eq!(game.resources(team), 20);
         assert!(!game.queue_building_task(team, id, BuildingTask::MakeUnit));
-        game.damage_building(id, s!(500));
+        game.damage_building(id, s!(501));
         assert!(game.building(id).is_none());
         assert!(game.can_place_building(center));
         assert!(game.navigation.map_dirty);
@@ -877,7 +888,7 @@ mod gameplay3_tests {
         let min = game.building(id).unwrap().min;
         game.delete_buildings(a, &[id]);
         assert!(game.building(id).is_some());
-        game.damage_building(id, s!(2000));
+        game.damage_building(id, s!(2003));
         assert!(game.building(id).is_none());
         assert_eq!(game.winner(), Some(a));
         assert!(game.match_finished());
@@ -888,7 +899,8 @@ mod gameplay3_tests {
     fn upgrades_and_shared_rally() {
         let mut g = Game::new(SimVec2::from_ints(320,320));
         let team = g.spawn_team();
-        g.set_starting_resources(team,2000);
+        g.set_starting_resources(team,3000);
+        g.set_starting_ore(team,1000);
         for x in [64,128] {
             assert!(g.place_building(team,SimVec2::from_ints(x,64),BuildingKind::Producer { cost:20,build_ticks:3,unit_cap:20 }));
         }

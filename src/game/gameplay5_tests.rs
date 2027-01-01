@@ -62,7 +62,8 @@ fn team_research_and_cancellation_release_reservations() {
     let mut g = Game::new(SimVec2::from_ints(320,320));
     let team = g.spawn_team();
     let other = g.spawn_team();
-    g.set_starting_resources(team, 1000);
+    g.set_starting_resources(team, 3000);
+    g.set_starting_ore(team, 200);
     for x in [64,128] {
         assert!(g.place_building(team, SimVec2::from_ints(x,64), BuildingType::Producer.kind(20)));
     }
@@ -72,15 +73,17 @@ fn team_research_and_cancellation_release_reservations() {
     assert!(!g.queue_building_task(team,b,BuildingTask::UpgradeSpeed));
     assert!(g.queue_building_task(team,b,BuildingTask::MakeScout));
     assert!(g.queue_building_task(team,b,BuildingTask::MakeHeavy));
-    assert_eq!(g.resources(team), 740);
+    assert_eq!(g.resources(team), 1375);
+    assert_eq!(g.ore(team),100);
     g.cancel_building_tasks(other,&[b],10);
     assert_eq!(g.building(b).unwrap().tasks.len(),2);
     g.cancel_building_tasks(team,&[b,b],1);
-    assert_eq!(g.resources(team),795);
+    assert_eq!(g.resources(team),1475);
+    assert_eq!(g.ore(team),200);
     assert_eq!(g.building(b).unwrap().tasks.front(),Some(&BuildingTask::MakeScout));
     g.cancel_building_tasks(team,&[b],1);
     assert_eq!(g.building(b).unwrap().timer,0);
-    assert_eq!(g.resources(team),820);
+    assert_eq!(g.resources(team),1500);
     for _ in 0..300 { g.update_buildings(); }
     assert!(g.building(a).unwrap().speed_upgrade && g.building(b).unwrap().speed_upgrade);
     assert!(!g.can_queue_task(team,b,BuildingTask::UpgradeSpeed));
@@ -125,4 +128,37 @@ fn gameplay5_replay_matches_across_worker_counts() {
     }
     let run_on = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(run);
     assert_eq!(run_on(1),run_on(4));
+}
+
+#[test]
+fn gameplay6_armor_is_flat_per_hit() {
+    let mut health=Health::armored(s!(100),s!(3));
+    health.apply_damage(s!(10));
+    assert_eq!(health.current,s!(93));
+    health.apply_damage(s!(2));
+    assert_eq!(health.current,s!(93));
+    assert_eq!(UnitKind::Heavy.stats().armor,s!(2));
+    assert_eq!(BuildingType::Headquarters.stats().armor,s!(3));
+    assert_eq!(BuildingType::Warehouse.stats().armor,s!(1));
+}
+
+#[test]
+fn gameplay6_ore_research_reserves_and_refunds_both_balances() {
+    let mut g=Game::new(SimVec2::from_ints(320,320));
+    let team=g.spawn_team();
+    g.set_starting_resources(team,1000);
+    g.set_starting_ore(team,500);
+    g.economy_state.initial_ore=10000;
+    assert!(g.place_building(team,SimVec2::from_ints(64,64),BuildingType::Producer.kind(20)));
+    let id=g.buildings().next().unwrap().id;
+    assert_eq!(g.task_ore_cost(BuildingTask::UnlockCannon),500);
+    assert!(g.queue_building_task(team,id,BuildingTask::UnlockCannon));
+    assert_eq!(g.ore(team),0);
+    assert!(!g.can_queue_task(team,id,BuildingTask::MakeHeavy));
+    g.cancel_building_tasks(team,&[id],1);
+    assert_eq!(g.ore(team),500);
+    assert_eq!(g.resources(team),1000);
+    assert!(g.queue_building_task(team,id,BuildingTask::MakeHeavy));
+    assert_eq!(g.ore(team),400);
+    assert_eq!(g.resources(team),900);
 }

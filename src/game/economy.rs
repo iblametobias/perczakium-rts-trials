@@ -7,22 +7,26 @@ use hecs::Entity;
 pub const LOAD: u32 = 20;
 pub(super) const WORK_RANGE: SimScalar = s!(9);
 const EXTRACT_TICKS: u32 = 40;
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ResourceKind { #[default] Mold, Ore }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ResourceDeposit { pub position: SimVec2, pub remaining: u32 }
+pub struct ResourceDeposit { pub position: SimVec2, pub remaining: u32, pub kind: ResourceKind, pub access: Option<SimVec2> }
+impl ResourceDeposit { pub fn approach(&self) -> SimVec2 { self.access.unwrap_or(self.position) } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Job { Idle, Mine(usize), Deliver(Entity), Build(Entity) }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Worker { pub cargo: u32, job: Job, timer: u32, manual: bool }
+pub struct Worker { pub cargo: u32, pub cargo_kind: ResourceKind, preferred: Option<ResourceKind>, job: Job, timer: u32, manual: bool }
 impl Default for Worker {
-    fn default() -> Self { Self { cargo: 0, job: Job::Idle, timer: 0, manual: false } }
+    fn default() -> Self { Self { cargo: 0, cargo_kind: ResourceKind::Mold, preferred: None, job: Job::Idle, timer: 0, manual: false } }
 }
 impl Worker {
     pub(super) fn pause(&mut self) { self.job = Job::Idle; self.timer = 0; self.manual = true; }
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
-        self.cargo.hash(hash); self.job.hash(hash); self.timer.hash(hash); self.manual.hash(hash);
+        self.cargo.hash(hash); self.cargo_kind.hash(hash); self.preferred.hash(hash); self.job.hash(hash); self.timer.hash(hash); self.manual.hash(hash);
     }
 }
 
@@ -33,84 +37,83 @@ impl Game {
         self.spawn_typed_unit(pos, team, super::UnitKind::Worker)
     }
 
-    pub(crate) fn generate_deposits(&mut self, seed: u64, spawns: &[SimVec2]) {
-        use std::{cmp::Reverse, collections::{BTreeMap, BinaryHeap}};
-        use crate::map::NEIGHBORS;
-
-        let Some(&first) = spawns.first() else { return };
-        let map = &self.map;
-        let middle = self.map_border / s!(2);
+    pub(crate) fn generate_deposits(&mut self, seed: u64, spawns: &[SimVec2], cells: &super::terrain::Cells) {
+        use super::terrain::noise;
+        use crate::map::Tile;
+        let map = &mut self.map;
         let half = SimVec2::splat(TILE_SIZE / s!(2));
-        let center = |i| map.tiles.index_to_position(i) + half;
-        let inward = |spawn: SimVec2| spawn + (middle - spawn).normalize_or_zero() * s!(96);
-        // HQs already occupy their footprints. Start outside the first HQ.
-        let open = map.nearest_open(inward(first));
+        let middle = self.map_border / s!(2);
+        let open = map.nearest_open(spawns[0] + (middle-spawns[0]).normalize_or_zero()*s!(64));
         let reachable = map.reachable(map.tiles.position_to_tile(open));
-        let nearest = |point: SimVec2| reachable.iter().enumerate()
-            .filter(|&(_, &yes)| yes)
-            .min_by_key(|&(i, _)| (center(i).distance_squared(point), i))
-            .map(|(i, _)| i);
-        let Some(hub) = nearest(middle) else { return };
-        let starts: Vec<_> = spawns.iter().filter_map(|&p| nearest(inward(p))).collect();
-
-        // One seeded shortest-path tree connects all players to a common
-        // contested hub. Bias route costs by coarse terrain noise so the
-        // veins meander through open terrain instead of crossing walls.
-        let n = reachable.len();
-        let mut distance = vec![u32::MAX; n];
-        let mut parent = vec![usize::MAX; n];
-        let mut heap = BinaryHeap::new();
-        let noise = |tile: TileVec2| {
-            let mut h = seed ^ ((tile.x / 7) as u64).wrapping_mul(0x9e3779b97f4a7c15)
-                ^ ((tile.y / 7) as u64).wrapping_mul(0xbf58476d1ce4e5b9);
-            h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-            ((h ^ (h >> 27)) % 13) as u32
-        };
-        distance[hub] = 0;
-        heap.push(Reverse((0u32, hub)));
-        let mut pending = starts.iter().copied().collect::<std::collections::BTreeSet<_>>();
-        while let Some(Reverse((cost, i))) = heap.pop() {
-            if cost != distance[i] { continue; }
-            pending.remove(&i);
-            if pending.is_empty() { break; }
+        let mut deposits = Vec::new();
+        let mut starter_ore = vec![false;spawns.len()];
+        let mean = cells.areas.iter().sum::<usize>() / cells.areas.len().max(1);
+        let adjacent = [ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1)];
+        for i in 0..reachable.len() {
             let tile = map.tiles.index_to_tile(i);
-            for (d, step) in NEIGHBORS {
-                if !map.can_step(tile, d) { continue; }
-                let j = map.tiles.tile_to_index(tile + d).unwrap();
-                let next = cost + step + noise(tile + d);
-                if next < distance[j] {
-                    distance[j] = next;
-                    parent[j] = i;
-                    heap.push(Reverse((next, j)));
+            let pos = map.tiles.index_to_position(i)+half;
+            let j = cells.owners[i];
+            let h=noise(seed^716,tile.x,tile.y);
+            let home=spawns.iter().position(|&p| pos.distance_squared(p)<s!(144)*s!(144));
+            let rich = (cells.areas[j]*100/mean.max(1)).clamp(50,200);
+            if map.tiles[i]==Tile::Open && reachable[i] && map.collide(pos,s!(2))==pos {
+                let d=tile-cells.ponds[j];
+                let r=(cells.areas[j].isqrt() as i32/5).clamp(2,9);
+                let dist=d.x*d.x+d.y*d.y;
+                // Branching strands radiate from a moist core, with sparse gaps.
+                let strand = (d.x-d.y+(noise(seed^59,tile.x/4,tile.y/4)%5) as i32).rem_euclid(5)==0
+                    || (d.x+d.y).rem_euclid(7)==0 || d.x.rem_euclid(6)==0;
+                let near_pond=dist<=(r+8)*(r+8) && dist>=r*r/2;
+                let near_hq=home.is_some() && spawns.iter().any(|&p| pos.distance_squared(p)<s!(96)*s!(96));
+                if (near_pond && strand && h%100 < (rich*55/100) as u64) || (near_hq && h%100<18) {
+                    deposits.push(ResourceDeposit { position:pos, remaining:60, kind:ResourceKind::Mold, access:None });
                 }
             }
-        }
-
-        // Deposit nodes roughly every 16–24 world units, with much smaller
-        // reserves near bases. Shared portions of veins only get one node.
-        let mut nodes = BTreeMap::<usize, u32>::new();
-        for start in starts {
-            let mut i = start;
-            let mut steps = 0;
-            loop {
-                if steps % 2 == 0 || i == hub {
-                    let p = center(i);
-                    if map.collide(p, s!(3)) == p {
-                        let from_base = spawns.iter().map(|&base| p.distance(base)).min().unwrap();
-                        let amount = if from_base < s!(160) { 80 }
-                            else if from_base < s!(320) { 160 }
-                            else { 320 + noise(map.tiles.index_to_tile(i)) * 10 };
-                        nodes.insert(i, amount);
-                    }
-                }
-                if i == hub || parent[i] == usize::MAX { break; }
-                i = parent[i];
-                steps += 1;
+            if map.tiles[i]!=Tile::Mountain || j<cells.starts || home.is_some() || h%100 >= (rich*7/100) as u64 { continue; }
+            let access=adjacent.iter().filter_map(|&d| map.tiles.tile_to_index(tile+d))
+                .find(|&k| reachable[k] && map.tiles[k]==Tile::Open && map.collide(map.tiles.index_to_position(k)+half,s!(2))==map.tiles.index_to_position(k)+half);
+            if let Some(k)=access {
+                map.tiles[i]=Tile::Rocky;
+                deposits.push(ResourceDeposit { position:pos, remaining:400, kind:ResourceKind::Ore, access:Some(map.tiles.index_to_position(k)+half) });
             }
         }
-        self.economy_state.deposits = nodes.into_iter().map(|(i, remaining)| ResourceDeposit {
-            position: center(i), remaining,
-        }).collect();
+        // A single small starter seam, inside a rocky outcrop. Do not remove
+        // a traversable tile: select only an exposed existing ridge if possible.
+        for (j,&hq) in spawns.iter().enumerate() {
+            let candidate=(0..reachable.len()).filter(|&i| map.tiles[i]==Tile::Mountain && cells.owners[i]==j && (map.tiles.index_to_position(i)+half).distance_squared(hq)<=s!(176)*s!(176))
+                .filter_map(|i| {
+                    let tile=map.tiles.index_to_tile(i);
+                    let k=adjacent.iter().filter_map(|&d|map.tiles.tile_to_index(tile+d)).find(|&k|reachable[k] && map.tiles[k]==Tile::Open)?;
+                    Some((i,k))
+                }).min_by_key(|&(i,_)|(map.tiles.index_to_position(i)+half).distance_squared(hq));
+            if let Some((i,k))=candidate {
+                map.tiles[i]=Tile::Rocky;
+                deposits.push(ResourceDeposit { position:map.tiles.index_to_position(i)+half,remaining:40,kind:ResourceKind::Ore,access:Some(map.tiles.index_to_position(k)+half) });
+                starter_ore[j]=true;
+            }
+        }
+        // A home without a nearby ridge receives a rocky outcrop. Requiring
+        // all eight adjacent tiles to be open avoids closing a corridor.
+        for (j,&hq) in spawns.iter().enumerate() {
+            if starter_ore[j] { continue; }
+            let target=hq+(middle-hq).normalize_or_zero()*s!(104);
+            let occupied: std::collections::BTreeSet<_>=deposits.iter().filter_map(|d|map.tiles.position_to_index(d.position)).collect();
+            let candidate=(0..reachable.len()).filter(|&i|reachable[i] && map.tiles[i]==Tile::Open && cells.owners[i]==j && !occupied.contains(&i) && Some(i)!=map.tiles.position_to_index(open))
+                .filter(|&i| {
+                    let p=map.tiles.index_to_tile(i);
+                    crate::map::NEIGHBORS.iter().all(|&(d,_)|map.tiles.get(p+d)==Some(&Tile::Open))
+                }).min_by_key(|&i| (map.tiles.index_to_position(i)+half).distance_squared(target));
+            if let Some(i)=candidate {
+                let k=map.tiles.tile_to_index(map.tiles.index_to_tile(i)+adjacent[0]).unwrap();
+                map.tiles[i]=Tile::Rocky;
+                deposits.push(ResourceDeposit { position:map.tiles.index_to_position(i)+half,remaining:40,kind:ResourceKind::Ore,access:Some(map.tiles.index_to_position(k)+half) });
+            }
+        }
+        // Re-evaluate the final topology after every outcrop has been placed.
+        let reachable=map.reachable(map.tiles.position_to_tile(open));
+        deposits.retain(|d|map.tiles.position_to_index(d.approach()).is_some_and(|i|reachable[i]) && map.collide(d.approach(),s!(2))==d.approach());
+        self.economy_state.initial_ore=deposits.iter().filter(|d|d.kind==ResourceKind::Ore).map(|d|d.remaining).sum();
+        self.economy_state.deposits=deposits;
     }
 
     /// Workers explicitly assigned a job skip military order creation. Other
@@ -124,11 +127,13 @@ impl Game {
             let Ok(team) = self.entities.get::<&TeamMember>(id).map(|t| t.0) else { continue; };
             let job = sites.get_or_insert_with(|| self.building_sites()).iter().find(|b| b.team == team && b.construction != 0 && point == point.clamp(b.min,b.max()))
                 .map(|b| Job::Build(b.id)).or_else(|| self.economy_state.deposits.iter().enumerate()
-                    .find(|(_,d)| d.remaining != 0 && d.position.distance_squared(point) <= s!(100)).map(|(i,_)| Job::Mine(i)));
+                    .filter(|(_,d)| d.remaining != 0 && (d.position.distance_squared(point) <= s!(36) || d.access.is_some_and(|p| p.distance_squared(point) <= s!(16))))
+                    .min_by_key(|(i,d)| (d.position.distance_squared(point),*i)).map(|(i,_)| Job::Mine(i)));
             let assigned = if let Some(job) = job
                 && let Ok(mut w) = self.entities.get::<&mut Worker>(id)
                 && !self.is_eliminated(team)
             {
+                if let Job::Mine(i)=job { w.preferred=Some(self.economy_state.deposits[i].kind); }
                 w.job = job; w.timer = 0; w.manual = false;
                 true
             } else { false };
@@ -184,7 +189,7 @@ impl Game {
                 } else if w.cargo == LOAD { Job::Idle }
                 else {
                     self.economy_state.deposits.iter().enumerate().filter(|(_,d)| d.remaining != 0)
-                        .min_by_key(|(i,d)| (pos.distance_squared(d.position), *i)).map_or(Job::Idle, |(i,_)| Job::Mine(i))
+                        .min_by_key(|(i,d)| (w.preferred.unwrap_or(ResourceKind::Mold)!=d.kind, pos.distance_squared(d.approach()), *i)).map_or(Job::Idle, |(i,_)| Job::Mine(i))
                 };
                 w.timer = 0;
             }
@@ -196,7 +201,7 @@ impl Game {
             let close = match w.job {
                 Job::Build(b) | Job::Deliver(b) => self.entities.get::<&Footprint>(b).is_ok_and(|f| pos.distance_squared(pos.clamp(f.min,f.max())) <= WORK_RANGE * WORK_RANGE),
                 Job::Mine(i) => {
-                    let point = self.economy_state.deposits[i].position;
+                    let point = self.economy_state.deposits[i].approach();
                     pos.distance_squared(point) <= WORK_RANGE * WORK_RANGE && self.map.can_see(pos, point)
                 }
                 Job::Idle => false,
@@ -206,15 +211,17 @@ impl Game {
                 match w.job {
                     Job::Mine(i) => {
                         w.timer += 1;
-                        if w.timer >= EXTRACT_TICKS {
+                        if w.cargo > 0 && w.cargo_kind != self.economy_state.deposits[i].kind { w.job=Job::Idle; w.timer=0; }
+                        else if w.timer >= if self.economy_state.deposits[i].kind==ResourceKind::Ore { EXTRACT_TICKS*4 } else { EXTRACT_TICKS/2 } {
                             let d = &mut self.economy_state.deposits[i];
                             let amount = (LOAD - w.cargo).min(d.remaining);
-                            d.remaining -= amount; w.cargo += amount; w.job = Job::Idle; w.timer = 0;
+                            d.remaining -= amount; w.cargo += amount; w.cargo_kind=d.kind; w.job = Job::Idle; w.timer = 0;
                         }
                     }
                     Job::Deliver(_) => {
                         if let Ok(mut amount) = self.entities.get::<&mut Resources>(team) {
-                            amount.0 = amount.0.saturating_add(w.cargo);
+                            let balance=if w.cargo_kind==ResourceKind::Ore { &mut amount.1 } else { &mut amount.0 };
+                            *balance=balance.saturating_add(w.cargo);
                         }
                         w.cargo = 0; w.job = Job::Idle;
                     }
@@ -246,7 +253,7 @@ mod tests {
     fn workers_share_a_destination_without_military_orders() {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
-        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(260, 160), remaining: 10000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(260, 160), remaining: 10000, kind: ResourceKind::Mold, access: None });
         let workers: Vec<_> = (0..32).map(|i| game.spawn_worker(
             SimVec2::from_ints(40 + i % 8 * 5, 120 + i / 8 * 5), TeamMember(team))).collect();
         game.update();
@@ -265,7 +272,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         assert!(game.place_building(team, SimVec2::from_ints(64, 64), BuildingKind::Warehouse));
-        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(125, 64), remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(125, 64), remaining: 1000, kind: ResourceKind::Mold, access: None });
         game.spawn_worker(SimVec2::from_ints(95, 64), TeamMember(team));
         for _ in 0..480 { game.update(); }
         let stats = game.economic_flow_stats();
@@ -298,7 +305,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(256, 256));
         let team = game.spawn_team();
         game.map.fill_rect(SimVec2::from_ints(96, 0), SimVec2::from_ints(112, 128), Tile::Wall);
-        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(152, 64), remaining: 100 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(152, 64), remaining: 100, kind: ResourceKind::Mold, access: None });
         let worker = game.spawn_worker(SimVec2::from_ints(64, 64), TeamMember(team));
         for _ in 0..350 {
             game.update();
@@ -315,7 +322,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320, 320));
         let team = game.spawn_team();
         let ore = SimVec2::from_ints(260, 160);
-        game.economy_state.deposits.push(ResourceDeposit { position: ore, remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: ore, remaining: 1000, kind: ResourceKind::Mold, access: None });
         let worker = game.spawn_worker(SimVec2::from_ints(40, 100), TeamMember(team));
         let soldier = game.spawn_unit(SimVec2::from_ints(40, 120), TeamMember(team));
         game.queue_next_command(Command::Order { units: vec![worker, soldier], destination: ore, append: false }).unwrap();
@@ -335,7 +342,7 @@ mod tests {
         let setup = || {
             let mut game = Game::new(SimVec2::from_ints(1024, 1024));
             let team = game.spawn_team();
-            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(800, 700), remaining: 10000 });
+            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(800, 700), remaining: 10000, kind: ResourceKind::Mold, access: None });
             for y in 0..8 { game.spawn_worker(SimVec2::from_ints(100, 100 + y * 5), TeamMember(team)); }
             game
         };
@@ -366,7 +373,7 @@ mod tests {
         let team = game.spawn_team();
         for (x, y) in [(300, 240), (900, 240), (300, 720), (900, 720)] {
             assert!(game.place_building(team, SimVec2::from_ints(x - 80, y), BuildingKind::Warehouse));
-            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(x, y), remaining: 10000 });
+            game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(x, y), remaining: 10000, kind: ResourceKind::Mold, access: None });
             for i in 0..16 { game.spawn_worker(SimVec2::from_ints(x - 50 + (i % 4) * 5, y - 10 + (i / 4) * 5), TeamMember(team)); }
         }
         let mut p = Profiler::new();
@@ -382,7 +389,7 @@ mod tests {
         let mut game = Game::new(SimVec2::from_ints(320,320));
         let team = game.spawn_team();
         game.place_building(team, SimVec2::from_ints(64,64), BuildingKind::Warehouse);
-        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(90,64), remaining: 13 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(90,64), remaining: 13, kind: ResourceKind::Mold, access: None });
         game.spawn_worker(SimVec2::from_ints(90,64), TeamMember(team));
         for _ in 0..100 { game.update(); }
         assert_eq!(game.deposits()[0].remaining, 0);
@@ -392,7 +399,7 @@ mod tests {
     fn blueprint_requires_worker_and_upgrade_is_one_time() {
         let mut g = Game::new(SimVec2::from_ints(320,320));
         let t = g.spawn_team();
-        g.set_starting_resources(t, 1000);
+        g.set_starting_resources(t, 2000);
         assert!(g.buy_building(t,SimVec2::from_ints(64,64),super::super::BuildingType::Producer));
         let id = g.buildings().next().unwrap().id;
         assert!(!g.queue_building_task(t,id,super::super::BuildingTask::MakeUnit));

@@ -1,83 +1,102 @@
-//! Seeded two-field Perlin FBM, using the same fixed-point arithmetic on every peer.
+//! Deterministic cellular terrain. All generation uses integer tile coordinates.
 use crate::{map::{Map, Tile, TILE_SIZE}, s, sim_math::*};
 
-fn gradient(seed: u64, x: i32, y: i32, dx: SimScalar, dy: SimScalar) -> SimScalar {
+pub(crate) fn noise(seed: u64, x: i32, y: i32) -> u64 {
     let mut h = seed ^ (x as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ (y as u64).wrapping_mul(0xbf58476d1ce4e5b9);
     h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
-    match (h ^ (h >> 31)) & 7 {
-        0 => dx, 1 => -dx, 2 => dy, 3 => -dy,
-        4 => (dx + dy) * s!(0.7071), 5 => (dx - dy) * s!(0.7071),
-        6 => (-dx + dy) * s!(0.7071), _ => (-dx - dy) * s!(0.7071),
-    }
+    h ^ (h >> 31)
+}
+const CARDINAL: [TileVec2; 4] = [ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1)];
+fn d2(a: TileVec2, b: TileVec2) -> i64 {
+    let d = a-b;
+    i64::from(d.x)*i64::from(d.x) + i64::from(d.y)*i64::from(d.y)
+}
+pub(crate) struct Cells {
+    pub owners: Vec<usize>,
+    pub areas: Vec<usize>,
+    pub ponds: Vec<TileVec2>,
+    pub starts: usize,
 }
 
-fn fade(t: SimScalar) -> SimScalar { t * t * t * (t * (t * s!(6) - s!(15)) + s!(10)) }
-fn lerp(a: SimScalar, b: SimScalar, t: SimScalar) -> SimScalar { a + (b - a) * t }
-
-fn perlin(seed: u64, p: SimVec2) -> SimScalar {
-    let q = p.floor();
-    let x = q.x.to_num::<i32>();
-    let y = q.y.to_num::<i32>();
-    let d = p - q;
-    let u = fade(d.x);
-    let v = fade(d.y);
-    let a = lerp(gradient(seed, x, y, d.x, d.y), gradient(seed, x + 1, y, d.x - s!(1), d.y), u);
-    let b = lerp(gradient(seed, x, y + 1, d.x, d.y - s!(1)), gradient(seed, x + 1, y + 1, d.x - s!(1), d.y - s!(1)), u);
-    lerp(a, b, v)
-}
-
-fn fbm(seed: u64, mut p: SimVec2) -> SimScalar {
-    let (mut value, mut amplitude) = (s!(0), s!(0.5));
-    for octave in 0..6 {
-        value += perlin(seed.wrapping_add(octave), p) * amplitude;
-        p = p * s!(2);
-        amplitude = amplitude / s!(2);
-    }
-    value
-}
-
-pub fn generate(map: &mut Map, seed: u64, spawns: &[SimVec2]) {
-    let dimensions = map.tiles.get_size();
-    for y in 0..dimensions.y {
-        for x in 0..dimensions.x {
-            let tile = ivec2(x, y);
-            let p = map.tiles.tile_to_position(tile) + SimVec2::splat(TILE_SIZE / s!(2));
-            if spawns.iter().any(|&spawn| (p - spawn).abs().x <= s!(120) && (p - spawn).abs().y <= s!(120)) { continue; }
-            let a = fbm(seed, p / s!(320));
-            if a.abs() <= s!(0.048) && fbm(seed ^ 0x7f4a7c159e3779b9, p / s!(208)) >= s!(0.065) {
-                *map.tiles.get_mut(tile).unwrap() = Tile::Wall;
-            }
+pub(crate) fn generate(map: &mut Map, seed: u64, spawns: &[SimVec2]) -> Cells {
+    let size = map.tiles.get_size();
+    let mut centers: Vec<_> = spawns.iter().map(|&p| map.tiles.position_to_tile(p)).collect();
+    let spacing = 32.min((size.x.min(size.y)/3).max(12)).max(size.x.max(size.y)/12);
+    for gy in 0..(size.y+spacing-1)/spacing {
+        for gx in 0..(size.x+spacing-1)/spacing {
+            let h = noise(seed,gx,gy);
+            let p = ivec2((gx*spacing + spacing/4 + (h % (spacing/2) as u64) as i32).min(size.x-1),
+                (gy*spacing + spacing/4 + ((h>>16) % (spacing/2) as u64) as i32).min(size.y-1));
+            if centers.iter().all(|&q| d2(p,q) >= i64::from(spacing*spacing)*3/4) { centers.push(p); }
         }
     }
-    // Ensure every spawn belongs to the same walkable component; only carve if necessary.
-    if let Some(&first) = spawns.first() {
-        for &spawn in &spawns[1..] {
-            let a = map.tiles.position_to_tile(first);
-            let b = map.tiles.position_to_tile(spawn);
-            let mut seen = vec![false; map.tiles.get_tile_count()];
-            let mut queue = std::collections::VecDeque::from([a]);
-            seen[map.tiles.tile_to_index(a).unwrap()] = true;
-            while let Some(p) = queue.pop_front() {
-                if p == b { break; }
-                for d in [ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1)] {
-                    let n = p + d;
-                    if let Some(i) = map.tiles.tile_to_index(n) && !seen[i] && map.is_open(n) {
-                        seen[i] = true; queue.push_back(n);
-                    }
-                }
-            }
-            if !seen[map.tiles.tile_to_index(b).unwrap()] {
-                // Three tiles wide, so units on opposite routes have room to pass.
-                let mut p = a;
-                loop {
-                    for dy in -1..=1 { for dx in -1..=1 {
-                        if let Some(t) = map.tiles.get_mut(p + ivec2(dx,dy)) { *t = Tile::Open; }
-                    }}
-                    if p == b { break; }
-                    if p.x != b.x { p.x += (b.x-p.x).signum(); } else { p.y += (b.y-p.y).signum(); }
-                }
-            }
+    let count = map.tiles.get_tile_count();
+    let mut owners = vec![0;count];
+    let mut areas = vec![0;centers.len()];
+    for (i,owner) in owners.iter_mut().enumerate() {
+        let p = map.tiles.index_to_tile(i);
+        // Low frequency coordinate warping erodes straight Voronoi edges.
+        let h = noise(seed^23,p.x/5,p.y/5);
+        let warped = p + ivec2((h%5) as i32-2,((h>>8)%5) as i32-2);
+        *owner = centers.iter().enumerate().min_by_key(|&(j,&q)| (d2(warped,q)*if j<spawns.len(){1}else{2},j)).unwrap().0;
+        areas[*owner]+=1;
+    }
+    let safe = |p| centers[..spawns.len()].iter().any(|&q| d2(p,q)<=100);
+    // Each coarse boundary segment has a deterministic erosion mask. Remove
+    // at least 30% of the candidate ridge tiles, with contiguous gaps.
+    let mut ridges = vec![Vec::new();centers.len()];
+    for i in 0..count {
+        let p = map.tiles.index_to_tile(i);
+        if safe(p) { continue; }
+        if CARDINAL.iter().any(|&d| map.tiles.tile_to_index(p+ivec2(d.x*2,d.y*2)).is_some_and(|j| owners[j]!=owners[i])) {
+            ridges[owners[i]].push((noise(seed^42,p.x/7,p.y/7),i));
         }
     }
+    for ridge in &mut ridges {
+        ridge.sort_unstable();
+        let removed=(ridge.len()*35).div_ceil(100);
+        for &(_,i) in &ridge[removed..] { map.tiles[i]=Tile::Mountain; }
+    }
+
+    let mut ponds = centers.clone();
+    for (j,p) in ponds.iter_mut().enumerate() {
+        if j<spawns.len() {
+            // Reserve the HQ clearing; the home pond is deeper into its cell.
+            let toward = ivec2((size.x/2-p.x).signum(),(size.y/2-p.y).signum());
+            *p = *p + ivec2(toward.x*13,toward.y*13);
+        }
+    }
+    for i in 0..count {
+        let p = map.tiles.index_to_tile(i);
+        if safe(p) || map.tiles[i]!=Tile::Open { continue; }
+        let j=owners[i];
+        let r=(areas[j].isqrt() as i32/5).clamp(2,9);
+        let radius=r + (noise(seed^123,p.x/3,p.y/3)%3) as i32-1;
+        let dist=d2(p,ponds[j]);
+        if dist<=i64::from(radius*radius) {
+            map.tiles[i]=if dist<=i64::from((r/3).pow(2)) && r>=5 { Tile::Water } else { Tile::Pond };
+        }
+    }
+    // Connect each cell's entrance to the main component. Three-tile corridors
+    // preserve clearance even for the largest mobile unit.
+    let root = map.tiles.position_to_tile(spawns[0]);
+    let mut reachable=map.reachable(root);
+    for &center in &centers {
+        let point=map.nearest_open(map.tiles.tile_to_position(center)+SimVec2::splat(TILE_SIZE/s!(2)));
+        let b=map.tiles.position_to_tile(point);
+        if reachable[map.tiles.tile_to_index(b).unwrap()] { continue; }
+        let mut p=b;
+        loop {
+            let already=reachable[map.tiles.tile_to_index(p).unwrap()];
+            for y in -1..=1 { for x in -1..=1 {
+                if let Some(t)=map.tiles.get_mut(p+ivec2(x,y)) { *t=Tile::Open; }
+            }}
+            if already || p==root { break; }
+            if (p.x-root.x).abs()>(p.y-root.y).abs() { p.x+=(root.x-p.x).signum(); }
+            else { p.y+=(root.y-p.y).signum(); }
+        }
+        reachable=map.reachable(root);
+    }
+    Cells { owners, areas, ponds, starts: spawns.len() }
 }

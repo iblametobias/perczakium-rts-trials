@@ -5,7 +5,6 @@ use super::{
     Collider, Game, Mass, Position, PreviousPosition, Resistance, Tasks, TeamMember, Thrust, Unit,
     Velocity,
 };
-use crate::map::Tile;
 
 /// FNV-1a diagnostic hash. This is not a cryptographic integrity check.
 #[derive(Clone)]
@@ -82,7 +81,8 @@ impl Game {
         self.map.hash_state(&mut hash);
         self.navigation.map_dirty.hash(&mut hash);
         self.economy_state.deposits.len().hash(&mut hash);
-        for d in &self.economy_state.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); }
+        self.economy_state.initial_ore.hash(&mut hash);
+        for d in &self.economy_state.deposits { hash_vec2(d.position, &mut hash); d.remaining.hash(&mut hash); d.kind.hash(&mut hash); d.access.is_some().hash(&mut hash); if let Some(p)=d.access { hash_vec2(p,&mut hash); } }
 
         let mut teams: Vec<_> = self
             .entities
@@ -94,7 +94,7 @@ impl Game {
         (teams.len() as u64).hash(&mut hash);
         for id in teams {
             id.to_bits().get().hash(&mut hash);
-            self.resources(id).hash(&mut hash);
+            self.resources(id).hash(&mut hash); self.ore(id).hash(&mut hash);
             if let Ok(u) = self.entities.get::<&super::Upgrades>(id) { u.speed.hash(&mut hash); u.cannon.hash(&mut hash); u.technologies.hash(&mut hash); }
             self.entities.satisfies::<&super::Participant>(id).hash(&mut hash);
             self.entities.satisfies::<&super::Eliminated>(id).hash(&mut hash);
@@ -320,10 +320,7 @@ impl super::Command {
             Self::SetTile { position, tile } => {
                 4u8.hash(hash);
                 hash_vec2(*position, hash);
-                match tile {
-                    Tile::Open => 0u8.hash(hash),
-                    Tile::Wall => 1u8.hash(hash),
-                }
+                (*tile as u8).hash(hash);
             }
         }
     }

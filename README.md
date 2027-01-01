@@ -209,3 +209,24 @@ Ability IDs are globally unique (0–255). The highest-priority eligible ability
 Existing producer scenario fixtures still support an explicit basic infantry price/build-time override. The live game's defaults come from JSON. The cannon radius retains its exact original Q48.16 value (3.20001220703125). Movement and attack scalars are parsed directly into fixed-point decimals without floating-point intermediates.
 
 All multiplayer peers need identical ruleset data and the same new protocol version. The server sends a ruleset fingerprint at match start, and the fingerprint participates in deterministic state hashing.
+
+### Gameplay 6 economy and terrain
+
+Normal seeded matches use cellular terrain with larger weighted starting regions, eroded
+mountain boundaries, ponds and water cores. Open and pond tiles allow movement; pond
+movement has tenfold resistance and tenfold base path cost. Rocky and mountain tiles are
+solid and stop projectiles. Water stops movement but does not stop projectiles.
+Buildings require open terrain.
+
+Workers carry one resource type per load. Right-click a deposit to prioritize its resource
+type on repeated trips. Mold deposits contain 60 each. Ore seams contain 400 each, apart
+from 40-unit starter seams. Mold takes 20 ticks per extraction and ore takes 160 ticks.
+Building construction costs and the existing JSON `cost` field remain mold costs.
+Abilities accept an optional integer `ore_cost`. Cannon unlock research replaces that
+field with 5% of the generated map's initial ore reserve (rounded down, minimum 1);
+the configured cost is used in scenarios without deposits. Cancellations refund both
+resources. The optional JSON `armor` field subtracts flat damage per hit, to a minimum
+of zero damage.
+
+The existing `resources(team)` accessor reports mold. Use `ore(team)` for ore.
+The wire protocol changed; update all peers together.

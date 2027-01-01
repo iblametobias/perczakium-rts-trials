@@ -34,6 +34,7 @@ pub struct AbilityStats {
     pub requires: Vec<String>,
     pub time: u32,
     pub cost: u32,
+    pub ore_cost: u32,
     pub action: AbilityAction,
 }
 
@@ -43,6 +44,7 @@ pub struct UnitStats {
     pub name: String,
     pub display_name: String,
     pub hp: SimScalar,
+    pub armor: SimScalar,
     pub vision: SimScalar,
     pub movement: Option<MovementStats>,
     pub building: Option<BuildingStats>,
@@ -69,7 +71,7 @@ impl UnitStats {
         let mut builder = hecs::EntityBuilder::new();
         builder.add_bundle((Unit, self.id, VisionRange(self.vision), Collider { radius: movement.radius },
             Tasks::default(), Rotation::default(), Thrust(drag * movement.speed), Resistance(drag),
-            team, Health::full(self.hp), self.weapons));
+            team, Health::armored(self.hp,self.armor), self.weapons));
         builder.add_bundle(KineticBody {
             c_position: Position(pos), p_position: PreviousPosition(pos),
             c_velocity: Velocity::default(), mass: Mass(movement.mass),
@@ -81,7 +83,7 @@ impl UnitStats {
     pub(super) fn building_builder(&self, kind: super::BuildingKind, team: hecs::Entity, min: SimVec2, construction: u32) -> hecs::EntityBuilder {
         let config = self.building.as_ref().expect("building stats");
         let mut builder = hecs::EntityBuilder::new();
-        builder.add_bundle((super::Building { kind }, self.id, Health::full(self.hp), TeamMember(team),
+        builder.add_bundle((super::Building { kind }, self.id, Health::armored(self.hp,self.armor), TeamMember(team),
             super::Footprint { min, size: crate::map::TILE_SIZE * SimScalar::strict_from_num(config.footprint) },
             super::Construction(construction)));
         if !self.abilities.is_empty() { builder.add(super::Production::default()); }
@@ -191,14 +193,14 @@ impl StatsRegistry {
                 let priority = i32::try_from(req(a,"priority")?.as_i64().ok_or("invalid priority")?).map_err(|_| "invalid priority")?;
                 let requires = array(a,"requires")?.iter().map(|v| string(v).map(str::to_owned)).collect::<Result<Vec<_>>>()?;
                 if abilities.insert(task,(id,actions.len())).is_some() { return Err(format!("duplicate ability id {code}")); }
-                actions.push(AbilityStats { id: task, ui_slot: slot, priority, requires, time, cost: num(a,"cost")?, action });
+                actions.push(AbilityStats { id: task, ui_slot: slot, priority, requires, time, cost: num(a,"cost")?, ore_cost: a.get("ore_cost").map_or(Ok(0),unsigned)?, action });
             }
             let vision = if movement.is_some() { positive(row,"vision")? } else { s!(0) };
             let display_name = name.split('_').map(|word| {
                 let mut chars = word.chars();
                 chars.next().map_or_else(String::new, |c| c.to_uppercase().collect::<String>() + chars.as_str())
             }).collect::<Vec<_>>().join(" ");
-            units.insert(id, UnitStats { id, name: name.into(), display_name, hp: positive(row,"hp")?, vision, movement, building, weapons, direct_attack, abilities: actions });
+            units.insert(id, UnitStats { id, name: name.into(), display_name, hp: positive(row,"hp")?, armor: row.get("armor").map_or(Ok(s!(0)),scalar)?.max(s!(0)), vision, movement, building, weapons, direct_attack, abilities: actions });
         }
         // Existing network IDs and gameplay roles must retain their identities.
         for (code, name) in ["infantry","cannon","worker","scout","heavy","ranged","warehouse","producer","headquarters","tower"].into_iter().enumerate() {

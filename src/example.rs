@@ -113,7 +113,7 @@ impl TestWorld {
 
         let teams: [hecs::Entity; TEAM_COUNT] = std::array::from_fn(|_| game.spawn_team());
 
-        if !start_with_units { crate::game::terrain::generate(&mut game.map, seed, &spawns[..players]); }
+        let cells = (!start_with_units).then(|| crate::game::terrain::generate(&mut game.map, seed, &spawns[..players]));
         for &team in &teams[..players] {
             game.set_starting_resources(team, 250);
             if !start_with_units { game.entities.insert_one(team, crate::game::Participant).unwrap(); }
@@ -165,7 +165,7 @@ impl TestWorld {
             }
         }
 
-        if !start_with_units { game.generate_deposits(seed, &hq_centers[..players]); }
+        if !start_with_units { game.generate_deposits(seed, &hq_centers[..players], cells.as_ref().unwrap()); }
 
         // both teams of a pair are sent to the same point, so they run into each other
         let mut front = spawns;
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn ore_veins_connect_all_starting_bases() {
+    fn cellular_map_resources_reachable_from_each_base() {
         for (width, height, players, seed) in [
             (960, 544, 4, 1),
             (544, 960, 3, 12345),
@@ -264,7 +264,9 @@ mod tests {
             let game = &world.game;
             let deposits = game.deposits();
             let map = &game.map;
-            assert!(deposits.iter().any(|d| d.remaining >= 320));
+            assert!(deposits.iter().any(|d| d.kind==crate::game::ResourceKind::Ore));
+            assert!(deposits.iter().any(|d| d.kind==crate::game::ResourceKind::Mold));
+            assert!(deposits.iter().filter(|d|d.kind==crate::game::ResourceKind::Mold).all(|d|d.remaining==60));
             for i in 0..players {
                 let hq = world.headquarters_center(i).unwrap();
                 let building = game.buildings().find(|b| b.team == world.teams[i]).unwrap();
@@ -273,29 +275,17 @@ mod tests {
                 assert_eq!(hq, building.min + SimVec2::splat(building.footprint() / s!(2)));
                 let worker = game.entities.get::<&Position>(world.units[i][0]).unwrap().0;
                 assert_eq!(map.collide(worker, s!(3)), worker);
-                assert!(deposits.iter().any(|d| d.position.distance(worker) <= s!(48) && d.remaining == 80));
+                assert!(deposits.iter().any(|d| d.position.distance(hq) <= s!(96) && d.kind==crate::game::ResourceKind::Mold));
                 let reachable = map.reachable(map.tiles.position_to_tile(worker));
                 for deposit in deposits {
-                    assert!(reachable[map.tiles.position_to_index(deposit.position).unwrap()]);
-                    assert_eq!(map.collide(deposit.position, s!(3)), deposit.position);
+                    assert!(reachable[map.tiles.position_to_index(deposit.approach()).unwrap()]);
+                    assert_eq!(map.collide(deposit.approach(), s!(2)), deposit.approach());
                 }
             }
 
-            // Follow adjacent ore nodes to ensure no vein is isolated.
-            let mut seen = vec![false; deposits.len()];
-            let mut queue = vec![0];
-            seen[0] = true;
-            let mut head = 0;
-            while let Some(&i) = queue.get(head) {
-                head += 1;
-                for (j, d) in deposits.iter().enumerate() {
-                    if !seen[j] && d.position.distance_squared(deposits[i].position) <= s!(24) * s!(24) {
-                        seen[j] = true;
-                        queue.push(j);
-                    }
-                }
-            }
-            assert!(seen.iter().all(|&b| b), "disconnected veins: {width}x{height}, seed {seed}");
+            let ore: u32=deposits.iter().filter(|d|d.kind==crate::game::ResourceKind::Ore).map(|d|d.remaining).sum();
+            assert_eq!(game.task_ore_cost(crate::game::BuildingTask::UnlockCannon),(ore/20).max(1));
+
         }
     }
 

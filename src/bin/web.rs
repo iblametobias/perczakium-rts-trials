@@ -106,7 +106,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
     let dimensions = tiles.get_size();
     let mut walls = String::with_capacity(tiles.get_tile_count());
     for tile in tiles {
-        walls.push(if *tile == Tile::Wall { '1' } else { '0' });
+        walls.push(char::from(b'0' + *tile as u8));
     }
 
     let mut units = Vec::new();
@@ -126,7 +126,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
             health.map_or(1.0, |h| h.current.to_num::<f32>() / h.max.to_num::<f32>()),
             state.world.game.unit_kind(entity).0,
             rotation.forward.x.to_num::<f32>(), rotation.forward.y.to_num::<f32>(),
-            state.world.game.unit_speed(entity).unwrap_or_default().to_num::<f32>(), worker.map_or(0, |w| w.cargo),
+            state.world.game.unit_speed(entity).unwrap_or_default().to_num::<f32>(), worker.map_or(0, |w| w.cargo), worker.map_or(0, |w| w.cargo_kind as u8),
         ));
     }
     units.sort_unstable_by_key(|unit| unit.0);
@@ -146,11 +146,11 @@ fn snapshot_json(state: &mut ServerState) -> String {
         state.metrics.tick_peak_ms,
         walls
     );
-    for (index, (id, team, x, y, health, kind, dx, dy, speed, cargo)) in units.into_iter().enumerate() {
+    for (index, (id, team, x, y, health, kind, dx, dy, speed, cargo, cargo_kind)) in units.into_iter().enumerate() {
         if index != 0 {
             json.push(',');
         }
-        let _ = write!(json, "[\"{id}\",{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo}]");
+        let _ = write!(json, "[\"{id}\",{team},{x:.3},{y:.3},{health:.4},{kind},{dx:.3},{dy:.3},{speed:.2},{cargo},{cargo_kind}]");
     }
     json.push_str("],\"shots\":[");
     for (index, shot) in state.world.game.projectiles().iter().enumerate() {
@@ -175,15 +175,16 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let max_hp = b.health.max.to_num::<f32>();
         let queue = b.tasks.iter().map(|task| task.0.to_string()).collect::<Vec<_>>().join(",");
         let offers = state.world.game.available_abilities(b.team,b.id).into_iter()
-            .map(|task| format!("[{},{},{}]", task.0, b.task_cost(task), task.stats().ui_slot)).collect::<Vec<_>>().join(",");
+            .map(|task| format!("[{},{},{},{}]", task.0, b.task_cost(task), task.stats().ui_slot, state.world.game.task_ore_cost(task))).collect::<Vec<_>>().join(",");
         let cap = b.unit_cap(state.world.game.building_unit_cap);
         let _ = write!(json, "[{team},{x},{y},{kind},\"{}\",{hp},{max_hp},{},{},{},{rally},{},{},{},[{queue}],[{offers}],{cap}]", b.id.to_bits().get(), b.tasks.len(), b.timer, b.footprint().to_num::<f32>(), b.construction, b.speed_upgrade, b.cannon_unlocked);
     }
     json.push_str("],\"deposits\":[");
     for (i,d) in state.world.game.deposits().iter().enumerate() {
         if i != 0 { json.push(','); }
-        let _ = write!(json,"[{},{},{}]",d.position.x.to_num::<f32>(),d.position.y.to_num::<f32>(),d.remaining);
+        let _ = write!(json,"[{},{},{},{},{},{}]",d.position.x.to_num::<f32>(),d.position.y.to_num::<f32>(),d.remaining,d.kind as u8,d.approach().x.to_num::<f32>(),d.approach().y.to_num::<f32>());
     }
+    let ore = state.world.teams.map(|t| state.world.game.ore(t).to_string()).join(",");
     let resources = state.world.teams.map(|t| state.world.game.resources(t).to_string());
     let stats: serde_json::Map<String, serde_json::Value> = perczakium_rts_trials::game::stats().units().filter(|s| s.movement.is_some()).map(|s| {
         let kind = s.id;
@@ -191,7 +192,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
         let attack = |a: perczakium_rts_trials::game::Attack| format!("[{},{},{},{}]", a.damage.to_num::<f32>(), a.range.to_num::<f32>(), a.reload as f32 / TICKS_PER_SECOND as f32, a.min_range.to_num::<f32>());
         let melee = w.melee.map_or("null".to_owned(), attack);
         let ranged = w.ranged.map_or("null".to_owned(), |r| attack(r.attack));
-        let data = serde_json::json!({"name":kind.name(),"maxHp":kind.health().to_num::<f32>(),
+        let data = serde_json::json!({"name":kind.name(),"armor":s.armor.to_num::<f32>(),"maxHp":kind.health().to_num::<f32>(),
             "radius":kind.radius().to_num::<f32>(),"vision":kind.vision_range().to_num::<f32>(),
             "splash":w.splash,"worker":s.movement.as_ref().unwrap().worker,
             "melee":serde_json::from_str::<serde_json::Value>(&melee).unwrap(),
@@ -204,12 +205,12 @@ fn snapshot_json(state: &mut ServerState) -> String {
         (a.id.0.to_string(), serde_json::json!({"name":a.id.name(),"spawn":a.id.is_unit(),"slot":a.ui_slot,"time":a.time,"priority":a.priority}))).collect();
     let task_stats = serde_json::Value::Object(task_stats);
     let building_stats = [BuildingType::Warehouse,BuildingType::Producer,BuildingType::Headquarters,BuildingType::Tower].map(|b|
-        serde_json::json!({"name":b.name(),"cost":b.cost(),"size":b.footprint().to_num::<f32>()}));
+        serde_json::json!({"name":b.name(),"cost":b.cost(),"armor":b.stats().armor.to_num::<f32>(),"size":b.footprint().to_num::<f32>()}));
     let building_stats = serde_json::json!(building_stats);
     let mut mobile_abilities = serde_json::Map::new();
     for (id,member,production) in state.world.game.entities.query::<(hecs::Entity,&TeamMember,&perczakium_rts_trials::game::Production)>().with::<&Unit>().iter() {
         let offers: Vec<_> = state.world.game.available_abilities(member.0,id).into_iter().map(|t|
-            serde_json::json!([t.0,t.stats().cost,t.stats().ui_slot,state.world.game.can_queue_task(member.0,id,t)])).collect();
+            serde_json::json!([t.0,t.stats().cost,t.stats().ui_slot,state.world.game.can_queue_task(member.0,id,t),state.world.game.task_ore_cost(t)])).collect();
         let queue: Vec<_> = production.tasks.iter().map(|t| t.0).collect();
         mobile_abilities.insert(id.to_bits().get().to_string(),serde_json::json!({"offers":offers,"queue":queue,"timer":production.timer}));
     }
@@ -220,7 +221,7 @@ fn snapshot_json(state: &mut ServerState) -> String {
     let finished = state.world.game.match_finished();
     let _ = write!(
         json,
-        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"unitStats\":{stats},\"taskStats\":{task_stats},\"buildingStats\":{building_stats},\"mobileAbilities\":{mobile_abilities},\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
+        "],\"winner\":{winner},\"finished\":{finished},\"active\":[{active}],\"sandbox\":{},\"buildingSize\":{},\"resources\":[{}],\"ore\":[{ore}],\"unitStats\":{stats},\"taskStats\":{task_stats},\"buildingStats\":{building_stats},\"mobileAbilities\":{mobile_abilities},\"teamCap\":{},\"ticksPerSecond\":{TICKS_PER_SECOND},\"towerStats\":[{},{},{}]}}",
         state.sandbox, Building::size().to_num::<f32>(),
         resources.join(","), state.world.game.building_unit_cap,
         Building::tower_attack().damage.to_num::<f32>(), Building::tower_attack().range.to_num::<f32>(),

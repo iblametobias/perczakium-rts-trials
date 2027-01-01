@@ -43,6 +43,7 @@ impl CombatState {
 #[derive(Default)]
 pub(super) struct EconomyState {
     pub(super) deposits: Vec<ResourceDeposit>,
+    pub(super) initial_ore: u32,
 }
 
 #[derive(Default)]

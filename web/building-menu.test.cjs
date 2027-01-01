@@ -40,7 +40,7 @@ test('HQ and producer reuse the same first task position; building stats remain 
   assert.equal(f.emptyCount(), 7);
   assert.equal(f.element('building-health').textContent, 'HP 100 / 200');
   assert.equal(f.element('building-hp-bar').style.width, '50%');
-  assert.equal(f.element('make-worker').label.textContent, 'Worker · 30');
+  assert.equal(f.element('make-worker').label.textContent, 'Worker · 30 M');
   assert.equal(f.element('cancel-task').hidden, true);
   f.update([row(1, [[0,20],[5,25],[6,55],[7,40],[3,180],[4,250]])]);
   assert.deepEqual(f.visible(), [0,5,6,7,3,4]);
@@ -87,4 +87,16 @@ test('building palette contains three map-shaped icons and six empty positions, 
   assert.equal([...html.matchAll(/class="building-icon"/g)].length, 3);
   assert.equal([...html.matchAll(/aria-label="Empty building slot"/g)].length, 6);
   assert.equal(require('../keybinds.json').build_hq, undefined);
+});
+
+test('mixed-resource purchases require mold and ore independently', () => {
+  const f=fixture();
+  f.ctx.snapshot.resources[0]=1000;
+  f.ctx.snapshot.ore=[9];
+  f.update([row(1, [[7,40,3,10]])]);
+  assert.equal(f.element('make-ranged').disabled,true);
+  f.ctx.snapshot.ore[0]=10;
+  f.update([row(1, [[7,40,3,10]])]);
+  assert.equal(f.element('make-ranged').disabled,false);
+  assert.match(f.element('make-ranged').label.textContent,/40 M \+ 10 O/);
 });

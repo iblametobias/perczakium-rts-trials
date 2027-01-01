@@ -110,6 +110,7 @@ impl Game {
             .par_bridge()
             .for_each(|batch| {
                 for (this, pos, vel, mass, thrust, drag, col, tasks, rotation) in batch {
+                    let terrain_drag = if map.tiles.get(map.tiles.position_to_tile(pos.0)) == Some(&crate::map::Tile::Pond) { s!(10) } else { s!(1) };
                     let group = tasks.active_post().map(|post| post.order);
                     if let Some(active) = tasks.active_post().copied()
                         && let Some(post) = &mut tasks.post
@@ -181,7 +182,7 @@ impl Game {
                         let distance = offset.length();
                         let speed = distance
                             .strict_mul(POST_DOCK_GAIN)
-                            .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED);
+                            .clamp(POST_DOCK_MIN_SPEED, POST_DOCK_MAX_SPEED) / terrain_drag;
                         let heading = offset.normalize_or_zero();
                         rotation.turn(offset);
                         // Docking is a precise manoeuvre: turn in place before driving.
@@ -213,9 +214,15 @@ impl Game {
                     rotation.turn(rotation.aim.unwrap_or(steer));
                     let drive = rotation.forward * steer.dot(rotation.forward).max(s!(0));
                     vel.0 = rotation.forward * vel.0.dot(rotation.forward).max(s!(0));
-                    let force = drive * thrust.0 - vel.0 * drag.0;
-
-                    vel.0 += force / mass.0 * dt;
+                    if terrain_drag > s!(1) {
+                        // Implicit drag avoids oscillation when resistance is tenfold.
+                        let decay=s!(1)+drag.0*terrain_drag/mass.0*dt;
+                        vel.0=(vel.0+drive*thrust.0/mass.0*dt)/decay;
+                        vel.0=vel.0.clamp_length_max(speed/terrain_drag);
+                    } else {
+                        let force=drive*thrust.0-vel.0*drag.0;
+                        vel.0+=force/mass.0*dt;
+                    }
                     pos.0 += vel.0 * dt;
                 }
             });

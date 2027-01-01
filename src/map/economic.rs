@@ -1,6 +1,6 @@
 //! Compact, static, incremental reverse Dijkstra for economic destinations.
 //! No crowd snapshots, string pulling over the whole map, or background waits.
-use super::{Map, NEIGHBORS, TILE_SIZE, Tile, WALL_COST};
+use super::{Map, NEIGHBORS, TILE_SIZE, WALL_COST};
 use crate::{s, sim_math::*};
 use std::collections::VecDeque;
 
@@ -8,7 +8,7 @@ const GOAL: u8 = 9;
 const SETTLED: u8 = 0x80;
 const COMPUTED: u16 = 1 << 9;
 const NEAR_WALL: u16 = 1 << 8;
-const BUCKETS: usize = 14 + WALL_COST as usize + 1;
+const BUCKETS: usize = 140 + WALL_COST as usize + 1;
 const REVERSE: [u8; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
 const LOOKAHEAD: usize = 4;
 
@@ -81,7 +81,7 @@ impl EconomicField {
             code = self.direction(map, tile).expect("settled predecessor");
         }
         for &target in candidates[..len].iter().rev() {
-            if map.can_pass(pos, target, radius) {
+            if map.can_pass(pos, target, radius) && (target == candidates[0] || target == candidates[1.min(len-1)] || !map.crosses_pond(pos, target)) {
                 return Some((target - pos).normalize_or_zero());
             }
         }
@@ -91,7 +91,7 @@ impl EconomicField {
     }
 }
 
-/// Dial's circular bucket queue. The maximum edge cost is 20, so 21 buckets
+/// Dial's circular bucket queue. The maximum edge cost is 146, so 147 buckets
 /// suffice. FIFO insertion order and fixed neighbour order break ties.
 pub(crate) struct EconomicSearch {
     pub(crate) field: EconomicField,
@@ -111,7 +111,7 @@ impl EconomicSearch {
             cursor: 0, queued: 0, pops: 0,
         };
         for &i in seeds {
-            if map.tiles[i] == Tile::Wall || search.costs[i] == 0 { continue; }
+            if !map.tiles[i].pathable() || search.costs[i] == 0 { continue; }
             search.costs[i] = 0;
             search.field.directions[i] = GOAL;
             search.push(0, i);
@@ -146,7 +146,7 @@ impl EconomicSearch {
             for (k, (d, step)) in NEIGHBORS.iter().enumerate() {
                 if edges & (1 << k) == 0 { continue; }
                 let n = map.tiles.tile_to_index(tile + *d).expect("terrain edge");
-                let total = c + *step + wall;
+                let total = c + *step * map.tiles[i].cost_multiplier() + wall;
                 if total < self.costs[n] {
                     self.costs[n] = total;
                     self.field.directions[n] = REVERSE[k] + 1;
@@ -160,6 +160,7 @@ impl EconomicSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::Tile;
     use std::{cmp::Reverse, collections::BinaryHeap};
 
     #[test]
@@ -185,7 +186,7 @@ mod tests {
             for (d, step) in NEIGHBORS {
                 if !map.can_step(tile, d) { continue; }
                 let n = map.tiles.tile_to_index(tile + d).unwrap();
-                let total = c + step + wall;
+                let total = c + step * map.tiles[i].cost_multiplier() + wall;
                 if total < expected[n] { expected[n] = total; heap.push(Reverse((total, n))); }
             }
         }

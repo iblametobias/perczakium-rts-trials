@@ -26,7 +26,7 @@ impl EconomicFlowKey {
         match self {
             Self::Deposit(i) => {
                 let d = deposits.get(i).filter(|d| d.remaining != 0)?;
-                Some(Goal { min: d.position, max: d.position, building: false })
+                Some(Goal { min: d.approach(), max: d.approach(), building: false })
             }
             Self::Building(id) => {
                 let b = world.get::<&Footprint>(id).ok()?;
@@ -63,7 +63,7 @@ impl Goal {
     fn direct(self, map: &Map, pos: SimVec2, radius: SimScalar) -> SimVec2 {
         let near = pos.clamp(self.min, self.max);
         let target = if self.building { near + (pos - near).normalize_or_zero() * s!(4) } else { near };
-        if pos.distance_squared(target) <= DIRECT_RANGE * DIRECT_RANGE && map.can_pass(pos, target, radius) {
+        if pos.distance_squared(target) <= DIRECT_RANGE * DIRECT_RANGE && map.can_pass(pos, target, radius) && !map.crosses_pond(pos,target) {
             (target - pos).normalize_or_zero()
         } else { SimVec2::ZERO }
     }
@@ -230,7 +230,7 @@ mod tests {
     fn terrain_edits_discard_completed_and_partial_economic_routes() {
         let mut game = Game::new(SimVec2::from_ints(1024, 1024));
         let team = game.spawn_team();
-        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(860, 860), remaining: 1000 });
+        game.economy_state.deposits.push(ResourceDeposit { position: SimVec2::from_ints(860, 860), remaining: 1000, kind: super::super::ResourceKind::Mold, access: None });
         game.spawn_worker(SimVec2::from_ints(100, 100), super::super::TeamMember(team));
         game.update();
         assert_eq!(game.navigation.economic.search.as_ref().unwrap().1.pops, ECONOMIC_POP_BUDGET);

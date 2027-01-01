@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000e;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000f;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -219,7 +219,10 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             put_vec2(out, *position);
             out.push(match tile {
                 Tile::Open => 0,
-                Tile::Wall => 1,
+                Tile::Mountain => 1,
+                Tile::Rocky => 2,
+                Tile::Pond => 3,
+                Tile::Water => 4,
             });
         }
     }
@@ -325,7 +328,10 @@ impl Reader<'_> {
                 position: self.vec2()?,
                 tile: match self.u8()? {
                     0 => Tile::Open,
-                    1 => Tile::Wall,
+                    1 => Tile::Mountain,
+                    2 => Tile::Rocky,
+                    3 => Tile::Pond,
+                    4 => Tile::Water,
                     _ => return None,
                 },
             },

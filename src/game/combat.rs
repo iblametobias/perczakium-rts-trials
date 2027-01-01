@@ -27,11 +27,14 @@ pub(super) const TARGET_CELL_SIZE: SimScalar = s!(32.0);
 pub struct Health {
     pub current: SimScalar,
     pub max: SimScalar,
+    pub armor: SimScalar,
 }
 
 impl Health {
+    pub const fn armored(max: SimScalar, armor:SimScalar) -> Self { Self { current:max,max,armor } }
+    pub fn apply_damage(&mut self, damage:SimScalar) { self.current=(self.current-(damage-self.armor).max(s!(0))).max(s!(0)); }
     pub const fn full(max: SimScalar) -> Self {
-        Self { current: max, max }
+        Self { current: max, max, armor:s!(0) }
     }
 }
 
@@ -110,7 +113,7 @@ pub(super) fn hash_unit(
     health.is_some().hash(hash);
     if let Some(health) = health {
         health.current.to_bits().hash(hash);
-        health.max.to_bits().hash(hash);
+        health.max.to_bits().hash(hash); health.armor.to_bits().hash(hash);
     }
 
     let attack = |a: &Attack, hash: &mut dyn Hasher| {
@@ -495,7 +498,7 @@ fn sweep_walls(
 
     for y in a.y..=b.y {
         for x in a.x..=b.x {
-            if !map.is_wall(ivec2(x, y)) {
+            if !map.tiles.get(ivec2(x, y)).is_some_and(|t| t.blocks_shots()) {
                 continue;
             }
             let owner = map.tiles.tile_to_index(ivec2(x, y)).and_then(|i| building_tiles.get(&i).copied());
@@ -703,7 +706,7 @@ impl Game {
                 let reach = attack.range + other.radius;
                 if d2 < attack.min_range * attack.min_range || d2 > reach * reach || best.is_some_and(|candidate| candidate <= (d2, other.entity)) { return; }
                 let from = edge + delta.normalize_or_zero() * s!(0.1);
-                if map.can_see(from, other.position) { best = Some((d2, other.entity)); }
+                if map.can_shoot(from, other.position) { best = Some((d2, other.entity)); }
             });
             if let Some((_, target)) = best {
                 cd.0 = attack.reload;
@@ -789,7 +792,7 @@ impl Game {
             let Ok(health) = self.entities.query_one_mut::<&mut Health>(target) else {
                 continue;
             };
-            health.current = (health.current - hit.damage).max(s!(0));
+            health.apply_damage(hit.damage);
             if health.current == s!(0) {
                 dead.insert(target);
             }

@@ -69,16 +69,40 @@ impl Renderer {
         selected: &BTreeSet<hecs::Entity>,
     ) {
         for (i, &tile) in (&game.map.tiles).into_iter().enumerate() {
-            if tile == Tile::Wall {
-                let p = camera.to_screen_position(to_screen(game.map.tiles.index_to_position(i)));
-                let s = TILE_SIZE.to_num::<f32>() * camera.zoom;
-                shapes::draw_rectangle(p.x, p.y, s, s, color::GRAY);
+            let p = camera.to_screen_position(to_screen(game.map.tiles.index_to_position(i)));
+            let s = TILE_SIZE.to_num::<f32>() * camera.zoom;
+            let screen=Vec2::from(macroquad::miniquad::window::screen_size());
+            if p.x+s<0.0 || p.y+s<0.0 || p.x>screen.x || p.y>screen.y { continue; }
+            let (r,g,b) = match tile {
+                Tile::Open => (29,37,42), Tile::Mountain => (78,82,85), Tile::Rocky => (106,84,76),
+                Tile::Pond => (46,76,80), Tile::Water => (25,53,65),
+            };
+            let shade = ((i.wrapping_mul(2654435761) >> 11) & 7) as u8;
+            shapes::draw_rectangle(p.x,p.y,s,s,color::Color::from_rgba(r+shade,g+shade,b+shade,255));
+            if s>=5.0 {
+                let c=color::Color::from_rgba(r+12,g+12,b+12,255);
+                shapes::draw_rectangle(p.x,p.y,s/2.0,s/2.0,c);
+                shapes::draw_rectangle(p.x+s/2.0,p.y+s/2.0,s/2.0,s/2.0,c);
             }
         }
 
         for d in game.deposits().iter().filter(|d| d.remaining > 0) {
             let p = camera.to_screen_position(to_screen(d.position));
-            shapes::draw_circle(p.x,p.y,(5.0*camera.zoom).max(2.0),color::GOLD);
+            let z=camera.zoom;
+            let seed=super::terrain::noise(73,d.position.x.to_num::<i32>(),d.position.y.to_num::<i32>());
+            if d.kind==super::ResourceKind::Ore {
+                shapes::draw_poly(p.x,p.y,6,4.0*z,30.0,color::Color::from_rgba(174,77,52,255));
+                shapes::draw_poly(p.x-z,p.y-z,6,2.4*z,30.0,color::Color::from_rgba(205,105,73,255));
+            } else {
+                for j in 0..3 {
+                    let h=(seed>>(j*16)) as u16;
+                    let x=(f32::from(h%7)-3.0)*z;
+                    let y=(f32::from((h>>3)%7)-3.0)*z;
+                    let r=(2.0+f32::from((h>>6)%3)*0.45)*z;
+                    shapes::draw_circle(p.x+x,p.y+y,r,color::Color::from_rgba(116+j*9,108+j*9,133+j*9,255));
+                    shapes::draw_circle(p.x+x-z/2.0,p.y+y-z/2.0,r/2.0,color::Color::from_rgba(151,142,166,255));
+                }
+            }
         }
         for building in game.buildings() {
             let p = camera.to_screen_position(to_screen(building.min));

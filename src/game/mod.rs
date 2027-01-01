@@ -18,7 +18,7 @@ pub use stats::{stats, StatsRegistry, UnitStats, MovementStats, BuildingStats, A
 mod economy;
 mod economy_flow;
 pub use economy_flow::EconomicFlowStats;
-pub use economy::{ResourceDeposit, Worker};
+pub use economy::{ResourceDeposit, ResourceKind, Worker};
 mod combat;
 mod command;
 mod determinism;
@@ -176,7 +176,7 @@ impl Game {
             }) { return false; }
         let mut builder = target.mobile_builder(pos,team);
         let fraction = div(hp.current,hp.max);
-        builder.add(Health { current: (target.hp * fraction).max(SimScalar::from_bits(1)), max: target.hp });
+        builder.add(Health { current: (target.hp * fraction).max(SimScalar::from_bits(1)), max: target.hp, armor:target.armor });
         builder.add(Rotation { aim: None, ..rotation });
         if self.entities.get::<&Upgrades>(team.0).is_ok_and(|u| u.speed) {
             let m = target.movement.as_ref().unwrap();

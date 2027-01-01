@@ -10,7 +10,7 @@ pub struct TeamMember(pub hecs::Entity);
 pub struct Team;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Resources(pub u32);
+pub struct Resources(pub u32, pub u32);
 #[derive(Debug, Clone, Copy)]
 pub struct Participant;
 #[derive(Debug, Clone, Copy)]
@@ -57,13 +57,20 @@ impl Game {
     pub fn winner(&self) -> Option<hecs::Entity> { self.match_status().1 }
 
     pub fn spawn_team(&mut self) -> hecs::Entity {
-        self.entities.spawn((Team, Resources(0), super::Upgrades::default()))
+        self.entities.spawn((Team, Resources(0, 0), super::Upgrades::default()))
     }
 
     /// Scenario initialization only.
     pub fn set_starting_resources(&mut self, team: Entity, amount: u32) {
         assert_eq!(self.current_tick(), 0);
         self.entities.get::<&mut Resources>(team).expect("team resources").0 = amount;
+    }
+
+    pub fn ore(&self, team: Entity) -> u32 { self.entities.get::<&Resources>(team).map_or(0, |r| r.1) }
+
+    pub fn set_starting_ore(&mut self, team: Entity, amount: u32) {
+        assert_eq!(self.current_tick(),0);
+        self.entities.get::<&mut Resources>(team).unwrap().1=amount;
     }
 
     pub fn resources(&self, team: Entity) -> u32 {

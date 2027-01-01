@@ -22,7 +22,7 @@
   <section id="build-panel" aria-label="Building placement">
     <div class="build-options">
       <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><rect class="building-detail" x="7.2" y="7.2" width="9.6" height="9.6"/></svg><span>Warehouse · 80 <kbd>G</kbd></span></button>
-      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 resources / unit"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="6"/></svg><span>Producer · 120 <kbd>P</kbd></span></button>
+      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 mold / infantry"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="6"/></svg><span>Producer · 120 <kbd>P</kbd></span></button>
       <button type="button" data-building="3" aria-pressed="false" title="Tower (T)"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="8"/></svg><span>Tower · 150 <kbd>T</kbd></span></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
@@ -261,17 +261,39 @@
       ctx.fillStyle = '#1b252d';
       ctx.fillRect(0, 0, snapshot.worldWidth, snapshot.worldHeight);
       const walls = snapshot.walls;
-      ctx.fillStyle = '#65727d';
-      for (let i = 0; i < walls.length; i++) {
-        if (walls.charCodeAt(i) === 49) {
-          const x = (i % snapshot.width) * TILE;
-          const y = Math.floor(i / snapshot.width) * TILE;
-          ctx.fillRect(x, y, TILE, TILE);
+      const palette = ['#1d252a','#505457','#6a544c','#2e4c50','#193541'];
+      const highlight = ['#293136','#606467','#7a645c','#3e5c60','#294551'];
+      const left = Math.max(0, Math.floor(-m.tx/m.scale/TILE)), top = Math.max(0, Math.floor(-m.ty/m.scale/TILE));
+      const right = Math.min(snapshot.width, Math.ceil((canvas.clientWidth-m.tx)/m.scale/TILE));
+      const bottom = Math.min(snapshot.height, Math.ceil((canvas.clientHeight-m.ty)/m.scale/TILE));
+      for (let ty=top;ty<bottom;ty++) for (let tx=left;tx<right;tx++) {
+        const code = Number(walls[ty*snapshot.width+tx]);
+        const x=tx*TILE,y=ty*TILE;
+        ctx.fillStyle=palette[code]??palette[0]; ctx.fillRect(x,y,TILE,TILE);
+        if (m.scale*TILE>=5) {
+          ctx.fillStyle=highlight[code]??highlight[0];
+          const offset=(Math.imul(tx,73856093)^Math.imul(ty,19349663))&1;
+          ctx.fillRect(x+offset*TILE/2,y,TILE/2,TILE/2);
+          ctx.fillRect(x+(1-offset)*TILE/2,y+TILE/2,TILE/2,TILE/2);
         }
       }
-      for (const [x,y,amount] of snapshot.deposits ?? []) {
+      for (const [x,y,amount,kind] of snapshot.deposits ?? []) {
         if (!amount) continue;
-        ctx.fillStyle = "#e5bd51"; ctx.beginPath(); ctx.arc(x,y,Math.max(4,2/m.scale),0,Math.PI*2); ctx.fill();
+        if (kind===1) {
+          for (const [r,color,ox] of [[4,'#ae4d34',0],[2.5,'#ce6949',-1]]) {
+            ctx.fillStyle=color;ctx.beginPath();
+            for(let i=0;i<6;i++) { const a=(i+.5)*Math.PI/3;ctx.lineTo(x+ox+r*Math.cos(a),y+ox+r*Math.sin(a)); }
+            ctx.closePath();ctx.fill();
+          }
+        } else {
+          let h=(Math.imul(x,73856093)^Math.imul(y,19349663))>>>0;
+          for(let j=0;j<3;j++) {
+            h=(Math.imul(h,1664525)+1013904223)>>>0;
+            const ox=(h%7)-3,oy=((h>>>8)%7)-3,r=2+((h>>>16)%3)*.45;
+            ctx.fillStyle=['#746c85','#7d758e','#8b829b'][j];ctx.beginPath();ctx.arc(x+ox,y+oy,r,0,Math.PI*2);ctx.fill();
+            ctx.fillStyle='#978ea6';ctx.beginPath();ctx.arc(x+ox-.5,y+oy-.5,r*.5,0,Math.PI*2);ctx.fill();
+          }
+        }
       }
       for (const [team, x, y, kind, id, hp, maxHp, queue, timer, size, rally, construction] of snapshot.buildings) {
         ctx.fillStyle = COLORS[team];
@@ -414,7 +436,7 @@
     updateBuildControls();
   }
   function updateSelectionCount() {
-    const resources = activeTeam >= 0 && snapshot ? ` · Resources: ${snapshot.resources[activeTeam].toLocaleString()}` : '';
+    const resources = activeTeam >= 0 && snapshot ? ` · Mold: ${snapshot.resources[activeTeam].toLocaleString()} · Ore: ${(snapshot.ore?.[activeTeam]??0).toLocaleString()}` : '';
     const result = snapshot?.finished ? (snapshot.winner === null ? "Draw · " : `Team ${snapshot.winner+1} wins · `) : keybinds.pending ? `${keybinds.pending} · waiting for next input · ` : "";
     selectionCount.textContent = result + `Selected: ${selected.size} units / ${selectedBuildings.size} buildings${resources}`;
     updateBuildingInfo();
@@ -531,7 +553,7 @@
       const dy = Math.max(y - uy, uy - y - size, 0);
       return dx * dx + dy * dy < snapshot.unitStats[kind].radius ** 2;
     });
-    if (valid) valid = !(snapshot.deposits ?? []).some(([dx,dy,a]) => a > 0 && dx >= x && dx <= x+size && dy >= y && dy <= y+size);
+    if (valid) valid = !(snapshot.deposits ?? []).some(([dx,dy,a,,ax=dx,ay=dy]) => a > 0 && ((dx >= x && dx <= x+size && dy >= y && dy <= y+size) || (ax >= x && ax <= x+size && ay >= y && ay <= y+size)));
     const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= (snapshot.buildingStats?.[buildingKind]?.cost ?? BUILD_COSTS[buildingKind]);
     const available = buildingKind !== 2 || !snapshot.buildings.some(b => b[0] === activeTeam && b[3] === 2);
     return { x, y, size, valid: valid && affordable && available, affordable, available };
@@ -541,7 +563,7 @@
   }
   function updateBuildStatus(candidate) {
     const message = buildMessage || (buildingKind === null ? '' : candidate
-      ? (candidate.valid ? 'Clear footprint' : !candidate.available ? 'HQ already exists' : !candidate.affordable ? 'Not enough resources' : 'Blocked footprint')
+      ? (candidate.valid ? 'Clear footprint' : !candidate.available ? 'HQ already exists' : !candidate.affordable ? 'Not enough mold' : 'Blocked footprint')
       : (touchPlacement ? 'Tap the map to preview' : 'Click the map to place'));
     if (buildStatus.textContent !== message) buildStatus.textContent = message;
     confirmBuild.disabled = !touchPlacement || !candidate?.valid || buildBusy;
@@ -662,14 +684,15 @@
     }
     for (const button of taskButtons) {
       const task = Number(button.dataset.task);
-      const offers = rows.flatMap(b => b[15].filter(([code]) => code === task).map(([, cost]) => ({cost, cap: b[16]})));
+      const offers = rows.flatMap(b => b[15].filter(([code]) => code === task).map(([, cost, , ore=0]) => ({cost, ore, cap: b[16]})));
       button.hidden = !offers.length;
       if (!offers.length) continue;
       const costs = offers.map(o => o.cost);
       const min = Math.min(...costs), max = Math.max(...costs);
-      button.querySelector('.task-label').textContent = `${taskName(task)} · ${min === max ? min : min + '–' + max}`;
+      const ore = Math.min(...offers.map(o=>o.ore));
+      button.querySelector('.task-label').textContent = `${taskName(task)} · ${min === max ? min : min + '–' + max} M${ore ? ' + '+ore+' O' : ''}`;
       button.disabled = taskBusy || scenarioBusy || snapshot.finished || !offers.some(o =>
-        snapshot.resources[activeTeam] >= o.cost && (!isSpawn(task) || teamUnits < o.cap));
+        snapshot.resources[activeTeam] >= o.cost && (snapshot.ore?.[activeTeam]??0) >= o.ore && (!isSpawn(task) || teamUnits < o.cap));
     }
     const cancel = document.getElementById('cancel-task');
     cancel.hidden = !queue;
@@ -715,11 +738,11 @@
     if (!unit || !stats) return;
     const fraction = unit[4] ?? 1;
     document.getElementById('unit-name').textContent = stats.name;
-    document.getElementById('unit-health').textContent = `HP ${Math.round(fraction * stats.maxHp)} / ${stats.maxHp}`;
+    document.getElementById('unit-health').textContent = `HP ${Math.round(fraction * stats.maxHp)} / ${stats.maxHp} · Armor ${stats.armor??0}`;
     document.getElementById('unit-hp-bar').style.width = `${fraction * 100}%`;
     document.getElementById('unit-speed').textContent = `Speed: ${unit[8]} / s · Vision: ${stats.vision}`;
     const attack = (label, a) => `${label}: ${a[0]} dmg · ${a[3]}–${a[1]} rng · ${a[2]}s`;
-    document.getElementById('unit-melee').textContent = worker ? `Cargo: ${unit[9]}/20` : stats.melee ? attack('Melee', stats.melee) : cannon ? 'Area damage' : '';
+    document.getElementById('unit-melee').textContent = worker ? `Cargo: ${unit[9]}/20 ${unit[10]===1?"ore":"mold"}` : stats.melee ? attack('Melee', stats.melee) : cannon ? 'Area damage' : '';
     document.getElementById('unit-ranged').textContent = worker ? 'Collects resources and builds' : (stats.ranged ? attack(cannon ? "AoE" : "Ranged", stats.ranged) : "");
     const abilities = document.getElementById('unit-abilities');
     const data = snapshot.mobileAbilities?.[unit[0]];
@@ -732,9 +755,9 @@
     abilities.dataset.signature = signature;
     abilities.replaceChildren();
     if (data) {
-      for (const [id,cost,slot,available] of data.offers) {
+      for (const [id,cost,slot,available,ore=0] of data.offers) {
         const button = document.createElement('button');
-        button.type = 'button'; button.textContent = taskName(id) + ' · ' + cost;
+        button.type = 'button'; button.textContent = taskName(id) + ' · ' + cost + ' M' + (ore ? ' + '+ore+' O' : '');
         button.style.gridColumn = String(slot%3+1); button.style.gridRow = String(Math.floor(slot/3)+1);
         button.disabled = !available || taskBusy || scenarioBusy || snapshot.finished;
         button.onclick = () => post('/api/building-task', {team:activeTeam,buildings:[unit[0]],count:1,task:id}).catch(report);

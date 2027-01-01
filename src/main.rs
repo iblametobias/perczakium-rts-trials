@@ -427,8 +427,8 @@ async fn main() {
             let count = format!("{} units / {} buildings", selection.units.len(), selection.buildings.len());
             text::draw_text(
                 format!(
-                    "Selected: {count}   Resources: {}",
-                    scene.game.resources(scene.teams[selected])
+                    "Selected: {count}   Mold: {}   Ore: {}",
+                    scene.game.resources(scene.teams[selected]), scene.game.ore(scene.teams[selected])
                 ),
                 22.0,
                 if debug { 66.0 } else { 28.0 },
@@ -477,7 +477,9 @@ async fn main() {
                                     .map(|&id| scene.game.building(id).map_or(task.stats().cost,|b| b.task_cost(task)));
                                 let min = costs.clone().min().unwrap_or_default();
                                 let max = costs.max().unwrap_or_default();
-                                if min == max { format!("{} {min}", task.name()) } else { format!("{} {min}-{max}", task.name()) }
+                                let ore=scene.game.task_ore_cost(task);
+                                let mold=if min==max { format!("{min} M") } else { format!("{min}-{max} M") };
+                                if ore>0 { format!("{} {mold}+{ore} O",task.name()) } else { format!("{} {mold}",task.name()) }
                             }
                             BuildingAction::Cancel => "Cancel queue".to_owned(),
                             BuildingAction::Delete => "Delete".to_owned(),
@@ -688,7 +690,7 @@ fn draw_unit_info(game: &Game, unit: hecs::Entity, rect: Rect) {
     shapes::draw_rectangle(x, rect.y + 26.0, rect.w - 16.0, 5.0, colors::GRAY);
     shapes::draw_rectangle(x, rect.y + 26.0, (rect.w - 16.0) * fraction, 5.0, colors::GREEN);
     text::draw_text(&format!("Speed: {:.0}/s | Vision: {:.0}", game.unit_speed(unit).unwrap_or_default().to_num::<f32>(), vision), x, rect.y + 47.0, 16.0, colors::WHITE);
-    if let Ok(worker) = game.entities.get::<&perczakium_rts_trials::game::Worker>(unit) { text::draw_text(&format!("Cargo: {}/20",worker.cargo), x, rect.y + 69.0, 16.0, colors::WHITE); }
+    if let Ok(worker) = game.entities.get::<&perczakium_rts_trials::game::Worker>(unit) { text::draw_text(&format!("Cargo: {}/20 {:?}",worker.cargo,worker.cargo_kind), x, rect.y + 69.0, 16.0, colors::WHITE); }
     if let Some(weapons) = weapons {
         for (row, label, attack) in [(0, "Melee", weapons.melee), (1, if weapons.splash { "AoE @1 tile" } else { "Ranged" }, weapons.ranged.map(|r| r.attack))] {
             if let Some(a) = attack {
