@@ -211,6 +211,7 @@ impl Game {
                     tasks.following = None;
                 }
                 tasks.patrol = false;
+                tasks.patrol_start = None;
                 tasks.queue.clear();
                 tasks.clear_combat();
                 rotation.aim = None;
@@ -350,6 +351,20 @@ impl Game {
         for units in groups.values_mut() {
             units.sort_unstable_by_key(|&(unit, ..)| unit);
 
+            // Search nearby units in both spatial axes. The candidate count is
+            // bounded even for formations containing thousands of units.
+            const NEIGHBORS: usize = 16;
+            let mut by_x: Vec<_> = (0..units.len()).collect();
+            let mut by_y = by_x.clone();
+            by_x.sort_unstable_by_key(|&i| (units[i].1.x, units[i].1.y, units[i].0));
+            by_y.sort_unstable_by_key(|&i| (units[i].1.y, units[i].1.x, units[i].0));
+            let mut ranks = vec![[0; 2]; units.len()];
+            for (axis, sorted) in [&by_x, &by_y].into_iter().enumerate() {
+                for (rank, &i) in sorted.iter().enumerate() {
+                    ranks[i][axis] = rank;
+                }
+            }
+            let mut candidates = Vec::with_capacity(NEIGHBORS * 4 + 2);
             // a trade needs at least one unit that is not standing yet
             for a in 0..units.len() {
                 let (unit, position, radius, post, rank) = units[a];
@@ -359,7 +374,25 @@ impl Game {
 
                 let mut best = None;
                 let mut best_gain = RESORT_MIN_GAIN;
-                for (b, &(_, other, other_radius, theirs, other_rank)) in units.iter().enumerate() {
+                candidates.clear();
+                if units.len() <= 128 {
+                    // Preserve exact post trading for small formations.
+                    candidates.extend(0..units.len());
+                } else {
+                    for (axis, sorted) in [&by_x, &by_y].into_iter().enumerate() {
+                        let rank = ranks[a][axis];
+                        let lo = rank.saturating_sub(NEIGHBORS);
+                        let hi = (rank + NEIGHBORS + 1).min(units.len());
+                        candidates.extend_from_slice(&sorted[lo..hi]);
+                    }
+                }
+                candidates.sort_unstable();
+                candidates.dedup();
+                for &b in &candidates {
+                    let (_, other, other_radius, theirs, other_rank) = units[b];
+                    if a == b || radius != other_radius || rank != other_rank {
+                        continue;
+                    }
                     let now = position
                         .distance_squared(post.position)
                         .strict_add(other.distance_squared(theirs.position));
@@ -370,8 +403,6 @@ impl Game {
 
                     // the line checks are the expensive part, so they go last
                     if gain > best_gain
-                        && radius == other_radius
-                        && rank == other_rank
                         && self.map.can_pass(position, theirs.position, radius)
                         && self.map.can_pass(other, post.position, radius)
                     {
@@ -413,6 +444,15 @@ impl Game {
         }
     }
 
+    pub(super) fn stop_units(&mut self, units: Vec<hecs::Entity>) {
+        for &unit in &units {
+            if let Ok(mut worker) = self.entities.get::<&mut super::Worker>(unit) {
+                worker.stop();
+            }
+        }
+        self.clear_orders(units);
+    }
+
     pub fn hold_position(&mut self, units: Vec<hecs::Entity>) {
         for unit in units {
             if !self
@@ -442,7 +482,16 @@ impl Game {
     }
 
     /// Patrol between the group's starting centroid and the selected point.
-    pub fn patrol(&mut self, mut units: Vec<hecs::Entity>, destination: SimVec2) {
+    pub fn patrol(&mut self, units: Vec<hecs::Entity>, destination: SimVec2) {
+        self.patrol_with_append(units, destination, false);
+    }
+
+    pub(super) fn patrol_with_append(
+        &mut self,
+        mut units: Vec<hecs::Entity>,
+        destination: SimVec2,
+        append: bool,
+    ) {
         if !destination.in_world_range() {
             return;
         }
@@ -462,7 +511,18 @@ impl Game {
         let mut x = 0i64;
         let mut y = 0i64;
         for &id in &units {
-            let p = self.entities.get::<&Position>(id).unwrap().0;
+            let p = if append {
+                self.entities
+                    .get::<&Tasks>(id)
+                    .unwrap()
+                    .queue
+                    .back()
+                    .and_then(|order| self.navigation.orders.get(order))
+                    .map(|order| order.destination)
+                    .unwrap_or_else(|| self.entities.get::<&Position>(id).unwrap().0)
+            } else {
+                self.entities.get::<&Position>(id).unwrap().0
+            };
             x += p.x.to_bits();
             y += p.y.to_bits();
         }
@@ -471,11 +531,13 @@ impl Game {
         if origin.distance_squared(destination) <= TILE_SIZE * TILE_SIZE {
             return;
         }
-        self.attack_move(units.clone(), destination, false);
+        let first = self.navigation.next_order;
+        self.attack_move(units.clone(), destination, append);
         self.attack_move(units.clone(), origin, true);
         for id in units {
             let tasks = self.entities.query_one_mut::<&mut Tasks>(id).unwrap();
             tasks.patrol = true;
+            tasks.patrol_start = Some(first);
             tasks.post = None;
         }
     }
@@ -604,7 +666,7 @@ impl Game {
                 && flow.reached(map, pos.0, orders[&current].arrival_radius)
             {
                 tasks.queue.pop_front();
-                if tasks.patrol {
+                if tasks.patrol_start.is_some_and(|first| current >= first) {
                     tasks.queue.push_back(current);
                 }
                 tasks.following = Some(next);

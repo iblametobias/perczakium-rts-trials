@@ -33,7 +33,16 @@ impl Keybinds {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_BINDINGS.into(),
             Err(e) => return Err(e.to_string()),
         };
-        let parsed = Self::parse(&json)?;
+        Self::merge_json(&json)
+    }
+
+    fn merge_json(json: &str) -> Result<String, String> {
+        let mut merged: BTreeMap<String, Vec<Chord>> =
+            serde_json::from_str(DEFAULT_BINDINGS).map_err(|e| e.to_string())?;
+        let overrides: BTreeMap<String, Vec<Chord>> =
+            serde_json::from_str(json).map_err(|e| e.to_string())?;
+        merged.extend(overrides);
+        let parsed = Self::parse(&serde_json::to_string(&merged).map_err(|e| e.to_string())?)?;
         serde_json::to_string(&parsed.bindings).map_err(|e| e.to_string())
     }
 
@@ -144,20 +153,30 @@ impl Keybinds {
 mod tests {
     use super::*;
     #[test]
+    fn partial_override_keeps_unmentioned_defaults() {
+        let merged = Keybinds::merge_json(r#"{"stop":[["X"]]}"#).unwrap();
+        let mut k = Keybinds::parse(&merged).unwrap();
+        assert_eq!(k.press(["X"]).as_deref(), Some("stop"));
+        assert_eq!(k.press(["E"]), None);
+        assert_eq!(k.press(["LMB"]).as_deref(), Some("select"));
+        assert_eq!(k.press(["RMB"]).as_deref(), Some("order"));
+    }
+
+    #[test]
     fn sequential_chords_take_precedence_and_mismatch_resets() {
         let mut k = Keybinds::default();
         assert_eq!(k.press(["A"]), None);
         assert!(k.waiting());
-        assert_eq!(k.press(["RMB"]).as_deref(), Some("attack_move"));
+        assert_eq!(k.press(["LMB"]).as_deref(), Some("attack_move"));
         assert!(!k.waiting());
         assert_eq!(k.press(["RMB"]).as_deref(), Some("order"));
         k.press(["A"]);
-        assert_eq!(k.press(["LMB"]).as_deref(), Some("select"));
+        assert_eq!(k.press(["RMB"]).as_deref(), Some("order"));
         assert!(!k.waiting());
         assert_eq!(k.press(["RMB"]).as_deref(), Some("order"));
         k.press(["A"]);
         assert_eq!(
-            k.press(["RMB", "shift"]).as_deref(),
+            k.press(["LMB", "shift"]).as_deref(),
             Some("attack_move_queue")
         );
         assert_eq!(k.press(["1", "ctrl"]).as_deref(), Some("bind_group_1"));

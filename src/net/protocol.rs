@@ -8,7 +8,19 @@ use crate::{
 };
 
 /// Bump on any change to the wire format or to simulation behaviour
-pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_000f;
+pub const PROTOCOL_ID: u64 = 0x5254_5354_0000_0010;
+
+pub(super) const MAX_COMMANDS: usize = 64;
+pub(super) const MAX_IDS: usize = 5_000;
+pub(super) const MAX_COMMAND_BYTES: usize = 48 * 1024;
+pub(super) const MAX_FRAME_BYTES: usize =
+    13 + crate::example::TEAM_COUNT * (MAX_COMMAND_BYTES + MAX_COMMANDS);
+
+pub(super) fn valid_config(config: Config) -> bool {
+    (512..=4096).contains(&config.width)
+        && (512..=4096).contains(&config.height)
+        && (1..=2500).contains(&config.units_per_team)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
@@ -58,6 +70,9 @@ impl ClientMessage {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_COMMAND_BYTES {
+            return None;
+        }
         let mut r = Reader(bytes);
         let message = match r.u8()? {
             0 => Self::Command(r.command()?),
@@ -107,6 +122,9 @@ impl ServerMessage {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_FRAME_BYTES {
+            return None;
+        }
         let mut r = Reader(bytes);
         let message = match r.u8()? {
             0 => {
@@ -115,7 +133,7 @@ impl ServerMessage {
                 if !(1..=crate::example::TEAM_COUNT).contains(&players) || player >= players {
                     return None;
                 }
-                Self::Start(Start {
+                let start = Start {
                     player,
                     players,
                     seed: r.u64()?,
@@ -125,13 +143,26 @@ impl ServerMessage {
                         height: r.i32()?,
                         units_per_team: r.i32()?,
                     },
-                })
+                };
+                if !valid_config(start.config) {
+                    return None;
+                }
+                Self::Start(start)
             }
             1 => {
                 let tick = r.u64()?;
-                let count = r.u32()?;
+                let count = r.u32()? as usize;
+                if tick == 0 || count > MAX_COMMANDS * crate::example::TEAM_COUNT {
+                    return None;
+                }
                 let commands = (0..count)
-                    .map(|_| Some((r.u8()?.into(), r.command()?)))
+                    .map(|_| {
+                        let player = r.u8()? as usize;
+                        if player >= crate::example::TEAM_COUNT {
+                            return None;
+                        }
+                        Some((player, r.command()?))
+                    })
                     .collect::<Option<_>>()?;
                 Self::Frame(Frame { tick, commands })
             }
@@ -159,13 +190,13 @@ fn put_entities(out: &mut Vec<u8>, entities: &[hecs::Entity]) {
 }
 
 fn put_command(out: &mut Vec<u8>, command: &Command) {
+    out.push(command.code());
     match command {
         Command::Order {
             units,
             destination,
             append,
         } => {
-            out.push(0);
             put_entities(out, units);
             put_vec2(out, *destination);
             out.push(u8::from(*append));
@@ -175,7 +206,6 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             destination,
             append,
         } => {
-            out.push(8);
             put_entities(out, units);
             put_vec2(out, *destination);
             out.push(u8::from(*append));
@@ -185,7 +215,6 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             target,
             append,
         } => {
-            out.push(9);
             put_entities(out, units);
             put_u64(out, target.to_bits().get());
             out.push(u8::from(*append));
@@ -195,46 +224,43 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             buildings,
             destination,
         } => {
-            out.push(10);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
             put_vec2(out, *destination);
         }
         Command::DeleteBuildings { team, buildings } => {
-            out.push(11);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
         }
         Command::HoldPosition { units } => {
-            out.push(12);
             put_entities(out, units);
         }
-        Command::Patrol { units, destination } => {
-            out.push(13);
+        Command::Patrol {
+            units,
+            destination,
+            append,
+        } => {
             put_entities(out, units);
             put_vec2(out, *destination);
+            out.push(u8::from(*append));
         }
         Command::CancelBuildingTasks {
             team,
             buildings,
             count,
         } => {
-            out.push(14);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
             out.push(*count);
         }
         Command::ClearOrders { units } => {
-            out.push(1);
             put_entities(out, units);
         }
         Command::SetTeamTask { team, destination } => {
-            out.push(2);
             put_u64(out, team.to_bits().get());
             put_vec2(out, *destination);
         }
         Command::ClearTeamTask { team } => {
-            out.push(3);
             put_u64(out, team.to_bits().get());
         }
         Command::QueueBuildingTasks {
@@ -243,7 +269,6 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             task,
             count,
         } => {
-            out.push(7);
             put_u64(out, team.to_bits().get());
             put_entities(out, buildings);
             out.push(task.0);
@@ -254,24 +279,16 @@ fn put_command(out: &mut Vec<u8>, command: &Command) {
             building,
             task,
         } => {
-            out.push(6);
             put_u64(out, team.to_bits().get());
             put_u64(out, building.to_bits().get());
             out.push(task.0);
         }
         Command::PlaceBuilding { team, center, kind } => {
-            out.push(5);
             put_u64(out, team.to_bits().get());
             put_vec2(out, *center);
-            out.push(match kind {
-                BuildingType::Warehouse => 0,
-                BuildingType::Producer => 1,
-                BuildingType::Headquarters => 2,
-                BuildingType::Tower => 3,
-            });
+            out.push(kind.code());
         }
         Command::SetTile { position, tile } => {
-            out.push(4);
             put_vec2(out, *position);
             out.push(match tile {
                 Tile::Open => 0,
@@ -324,7 +341,7 @@ impl Reader<'_> {
 
     fn entities(&mut self) -> Option<Vec<hecs::Entity>> {
         let count = self.u32()? as usize;
-        if count > self.0.len() / 8 {
+        if count > MAX_IDS || count > self.0.len() / 8 {
             return None;
         }
         (0..count).map(|_| self.entity()).collect()
@@ -362,6 +379,7 @@ impl Reader<'_> {
             13 => Command::Patrol {
                 units: self.entities()?,
                 destination: self.vec2()?,
+                append: self.u8()? != 0,
             },
             14 => Command::CancelBuildingTasks {
                 team: self.entity()?,
@@ -401,13 +419,7 @@ impl Reader<'_> {
             5 => Command::PlaceBuilding {
                 team: self.entity()?,
                 center: self.vec2()?,
-                kind: match self.u8()? {
-                    0 => BuildingType::Warehouse,
-                    1 => BuildingType::Producer,
-                    2 => BuildingType::Headquarters,
-                    3 => BuildingType::Tower,
-                    _ => return None,
-                },
+                kind: BuildingType::from_code(self.u8()?)?,
             },
             4 => Command::SetTile {
                 position: self.vec2()?,
@@ -599,6 +611,7 @@ mod gameplay3_tests {
             Command::Patrol {
                 units: vec![team],
                 destination,
+                append: true,
             },
             Command::PlaceBuilding {
                 team,
@@ -625,5 +638,72 @@ mod gameplay3_tests {
             (start.player, start.players, start.seed, start.ruleset),
             (1, 2, 42, 123)
         );
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_start_and_oversized_commands() {
+        for config in [
+            Config {
+                width: i32::MAX,
+                ..Config::default()
+            },
+            Config {
+                height: 0,
+                ..Config::default()
+            },
+            Config {
+                units_per_team: -1,
+                ..Config::default()
+            },
+            Config {
+                units_per_team: i32::MAX,
+                ..Config::default()
+            },
+        ] {
+            let bytes = ServerMessage::Start(Start {
+                player: 0,
+                players: 2,
+                config,
+                seed: 1,
+                ruleset: 0,
+            })
+            .encode();
+            assert!(ServerMessage::decode(&bytes).is_none());
+        }
+        let entity = hecs::World::new().spawn(());
+        for len in [MAX_IDS, MAX_IDS + 1] {
+            let bytes = ClientMessage::Command(Command::ClearOrders {
+                units: vec![entity; len],
+            })
+            .encode();
+            assert_eq!(ClientMessage::decode(&bytes).is_some(), len == MAX_IDS);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_frame_sequence_values_and_count() {
+        let bytes = ServerMessage::Frame(Frame {
+            tick: 0,
+            commands: vec![],
+        })
+        .encode();
+        assert!(ServerMessage::decode(&bytes).is_none());
+        let bytes = ServerMessage::Frame(Frame {
+            tick: 1,
+            commands: vec![(
+                crate::example::TEAM_COUNT,
+                Command::ClearOrders { units: vec![] },
+            )],
+        })
+        .encode();
+        assert!(ServerMessage::decode(&bytes).is_none());
+        let mut bytes = vec![1];
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(u32::MAX.to_le_bytes());
+        assert!(ServerMessage::decode(&bytes).is_none());
     }
 }

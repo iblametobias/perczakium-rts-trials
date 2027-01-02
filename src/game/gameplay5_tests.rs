@@ -163,6 +163,7 @@ fn gameplay5_replay_matches_across_worker_counts() {
             Command::Patrol {
                 units: units.clone(),
                 destination: SimVec2::from_ints(240, 240),
+                append: false,
             },
         )
         .unwrap();
@@ -234,4 +235,70 @@ fn gameplay6_ore_research_reserves_and_refunds_both_balances() {
     assert!(g.queue_building_task(team, id, BuildingTask::MakeHeavy));
     assert_eq!(g.ore(team), 400);
     assert_eq!(g.resources(team), 900);
+}
+
+#[test]
+fn queued_patrol_executes_prefix_once() {
+    let mut game = Game::new(SimVec2::from_ints(320, 320));
+    let team = TeamMember(game.spawn_team());
+    let origin = SimVec2::from_ints(40, 40);
+    let waypoint = SimVec2::from_ints(100, 100);
+    let goal = SimVec2::from_ints(200, 200);
+    let id = game.spawn_typed_unit(origin, team, UnitKind::Scout);
+    game.order([id], waypoint, false);
+    game.patrol_with_append(vec![id], goal, true);
+    let orders = game.entities.get::<&Tasks>(id).unwrap().queue.clone();
+    assert_eq!(orders.len(), 3);
+    for (&order, destination) in orders.iter().zip([waypoint, goal, waypoint]) {
+        game.navigation.flows.insert(
+            order,
+            FlowField::new(
+                &game.map,
+                destination,
+                &vec![0; game.map.tiles.get_tile_count()],
+            ),
+        );
+    }
+    game.entities.get::<&mut Position>(id).unwrap().0 = waypoint;
+    game.advance_tasks();
+    assert_eq!(
+        game.entities
+            .get::<&Tasks>(id)
+            .unwrap()
+            .queue
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![orders[1], orders[2]]
+    );
+    game.entities.get::<&mut Position>(id).unwrap().0 = goal;
+    game.advance_tasks();
+    assert_eq!(
+        game.entities
+            .get::<&Tasks>(id)
+            .unwrap()
+            .queue
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![orders[2], orders[1]]
+    );
+}
+
+#[test]
+fn ranged_unit_shoots_across_water_but_not_rock() {
+    for (tile, should_shoot) in [
+        (crate::map::Tile::Water, true),
+        (crate::map::Tile::Rocky, false),
+    ] {
+        let mut game = Game::new(SimVec2::from_ints(128, 128));
+        let a = TeamMember(game.spawn_team());
+        let b = TeamMember(game.spawn_team());
+        game.spawn_typed_unit(SimVec2::from_ints(24, 40), a, UnitKind::Ranged);
+        game.spawn_worker(SimVec2::from_ints(64, 40), b);
+        game.map
+            .fill_rect(SimVec2::from_ints(40, 32), SimVec2::from_ints(48, 48), tile);
+        game.combat();
+        assert_eq!(!game.projectiles().is_empty(), should_shoot);
+    }
 }

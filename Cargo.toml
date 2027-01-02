@@ -12,6 +12,7 @@ fixed = "1.32"
 renet = "2.0.1"
 renet_netcode = "2.0.1"
 serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+base64 = "0.22"
 
 [profile.dev]
 opt-level = 3

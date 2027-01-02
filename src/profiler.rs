@@ -1,16 +1,19 @@
 use std::{
+    collections::VecDeque,
     fmt::Display,
     time::{Duration, Instant},
 };
 
+const MAX_SAMPLES: usize = 8192;
+
 pub struct Profiler {
-    tick_times: Vec<Duration>,
+    tick_times: VecDeque<Duration>,
 }
 
 impl Profiler {
     pub fn new() -> Self {
         Self {
-            tick_times: Vec::new(),
+            tick_times: VecDeque::new(),
         }
     }
 
@@ -19,22 +22,25 @@ impl Profiler {
     }
 
     pub fn latest(&self) -> Duration {
-        self.tick_times.last().copied().unwrap_or_default()
+        self.tick_times.back().copied().unwrap_or_default()
     }
 
     pub fn record_tick(&mut self, time: Duration) {
-        self.tick_times.push(time);
+        if self.tick_times.len() == MAX_SAMPLES {
+            self.tick_times.pop_front();
+        }
+        self.tick_times.push_back(time);
     }
 
     pub fn measure_tick(&mut self, mut tick: impl FnMut()) {
         let t = Instant::now();
         tick();
-        self.tick_times.push(t.elapsed());
+        self.record_tick(t.elapsed());
     }
 
     pub fn get_stats(self) -> PerformanceStats {
         let mut stats = PerformanceStats::default();
-        let mut t = self.tick_times;
+        let mut t: Vec<_> = self.tick_times.into();
         if t.is_empty() {
             return stats;
         }
@@ -66,5 +72,26 @@ impl Display for PerformanceStats {
             "Average: {:.2?}, Median: {:.2?}, Worst 1%: {:.2?}",
             self.avg, self.med, self.p99
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_only_the_latest_samples() {
+        let mut profiler = Profiler::new();
+        for n in 0..MAX_SAMPLES + 3 {
+            profiler.record_tick(Duration::from_nanos(n as u64));
+        }
+        assert_eq!(profiler.sample_count(), MAX_SAMPLES);
+        assert_eq!(
+            profiler.latest(),
+            Duration::from_nanos((MAX_SAMPLES + 2) as u64)
+        );
+        assert_eq!(
+            profiler.get_stats().max,
+            Duration::from_nanos((MAX_SAMPLES + 2) as u64)
+        );
     }
 }

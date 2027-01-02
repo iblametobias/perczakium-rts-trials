@@ -1,5 +1,10 @@
+use super::determinism::hash_vec2;
 use crate::sim_math::SimVec2;
-use std::{error::Error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    hash::{Hash, Hasher},
+};
 
 use crate::map::Tile;
 
@@ -38,6 +43,7 @@ pub enum Command {
     Patrol {
         units: Vec<hecs::Entity>,
         destination: SimVec2,
+        append: bool,
     },
     CancelBuildingTasks {
         team: hecs::Entity,
@@ -169,7 +175,7 @@ impl Game {
                     destination,
                     append,
                 } => {
-                    let ordinary = self.assign_worker_command(&units, destination);
+                    let ordinary = self.assign_worker_command(&units, destination, append);
                     self.order(ordinary, destination, append);
                 }
                 Command::AttackMove {
@@ -190,9 +196,13 @@ impl Game {
                 Command::DeleteBuildings { team, buildings } => {
                     self.delete_buildings(team, &buildings)
                 }
-                Command::ClearOrders { units } => self.clear_orders(units),
+                Command::ClearOrders { units } => self.stop_units(units),
                 Command::HoldPosition { units } => self.hold_position(units),
-                Command::Patrol { units, destination } => self.patrol(units, destination),
+                Command::Patrol {
+                    units,
+                    destination,
+                    append,
+                } => self.patrol_with_append(units, destination, append),
                 Command::CancelBuildingTasks {
                     team,
                     buildings,
@@ -221,5 +231,190 @@ impl Game {
                 }
             }
         }
+    }
+}
+
+impl Command {
+    pub(crate) fn code(&self) -> u8 {
+        match self {
+            Self::Order { .. } => 0,
+            Self::ClearOrders { .. } => 1,
+            Self::SetTeamTask { .. } => 2,
+            Self::ClearTeamTask { .. } => 3,
+            Self::SetTile { .. } => 4,
+            Self::PlaceBuilding { .. } => 5,
+            Self::QueueBuildingTask { .. } => 6,
+            Self::QueueBuildingTasks { .. } => 7,
+            Self::AttackMove { .. } => 8,
+            Self::AttackTarget { .. } => 9,
+            Self::Rally { .. } => 10,
+            Self::DeleteBuildings { .. } => 11,
+            Self::HoldPosition { .. } => 12,
+            Self::Patrol { .. } => 13,
+            Self::CancelBuildingTasks { .. } => 14,
+        }
+    }
+
+    pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
+        self.code().hash(hash);
+        match self {
+            Self::Order {
+                units,
+                destination,
+                append,
+            } => {
+                (units.len() as u64).hash(hash);
+                for unit in units {
+                    unit.to_bits().get().hash(hash);
+                }
+                hash_vec2(*destination, hash);
+                append.hash(hash);
+            }
+            Self::AttackMove {
+                units,
+                destination,
+                append,
+            } => {
+                units.len().hash(hash);
+                for id in units {
+                    id.to_bits().get().hash(hash);
+                }
+                hash_vec2(*destination, hash);
+                append.hash(hash);
+            }
+            Self::AttackTarget {
+                units,
+                target,
+                append,
+            } => {
+                units.len().hash(hash);
+                for id in units {
+                    id.to_bits().get().hash(hash);
+                }
+                target.hash(hash);
+                append.hash(hash);
+            }
+            Self::Rally {
+                team,
+                buildings,
+                destination,
+            } => {
+                team.to_bits().get().hash(hash);
+                buildings.hash(hash);
+                hash_vec2(*destination, hash);
+            }
+            Self::DeleteBuildings { team, buildings } => {
+                team.to_bits().get().hash(hash);
+                buildings.hash(hash);
+            }
+            Self::HoldPosition { units } => {
+                units.hash(hash);
+            }
+            Self::Patrol {
+                units,
+                destination,
+                append,
+            } => {
+                units.hash(hash);
+                hash_vec2(*destination, hash);
+                append.hash(hash);
+            }
+            Self::CancelBuildingTasks {
+                team,
+                buildings,
+                count,
+            } => {
+                team.hash(hash);
+                buildings.hash(hash);
+                count.hash(hash);
+            }
+            Self::ClearOrders { units } => {
+                (units.len() as u64).hash(hash);
+                for unit in units {
+                    unit.to_bits().get().hash(hash);
+                }
+            }
+            Self::SetTeamTask { team, destination } => {
+                team.to_bits().get().hash(hash);
+                hash_vec2(*destination, hash);
+            }
+            Self::ClearTeamTask { team } => {
+                team.to_bits().get().hash(hash);
+            }
+            Self::PlaceBuilding { team, center, kind } => {
+                team.to_bits().get().hash(hash);
+                hash_vec2(*center, hash);
+                kind.code().hash(hash);
+            }
+            Self::QueueBuildingTasks {
+                team,
+                buildings,
+                task,
+                count,
+            } => {
+                team.to_bits().get().hash(hash);
+                buildings.len().hash(hash);
+                for id in buildings {
+                    id.hash(hash);
+                }
+                task.0.hash(hash);
+                count.hash(hash);
+            }
+            Self::QueueBuildingTask {
+                team,
+                building,
+                task,
+            } => {
+                team.to_bits().get().hash(hash);
+                building.hash(hash);
+                task.0.hash(hash);
+            }
+            Self::SetTile { position, tile } => {
+                hash_vec2(*position, hash);
+                (*tile as u8).hash(hash);
+            }
+        }
+    }
+}
+
+impl Command {
+    /// Drops whatever a player may not command. Every peer does this on the same state.
+    pub(crate) fn restrict(mut self, game: &Game, team: hecs::Entity) -> Option<Self> {
+        if game.match_finished() {
+            return None;
+        }
+        match &mut self {
+            Command::Order { units, .. }
+            | Command::AttackMove { units, .. }
+            | Command::AttackTarget { units, .. }
+            | Command::ClearOrders { units }
+            | Command::HoldPosition { units }
+            | Command::Patrol { units, .. } => {
+                units.retain(|&unit| {
+                    game.entities.satisfies::<&crate::game::Unit>(unit)
+                        && game
+                            .entities
+                            .get::<&super::TeamMember>(unit)
+                            .is_ok_and(|member| member.0 == team)
+                });
+            }
+            Command::PlaceBuilding { team: target, .. }
+            | Command::QueueBuildingTask { team: target, .. }
+            | Command::QueueBuildingTasks { team: target, .. }
+            | Command::CancelBuildingTasks { team: target, .. }
+            | Command::Rally { team: target, .. }
+            | Command::DeleteBuildings { team: target, .. } => {
+                if *target != team {
+                    return None;
+                }
+            }
+            // Debug commands are never legal in multiplayer.
+            Command::SetTile { .. }
+            | Command::SetTeamTask { .. }
+            | Command::ClearTeamTask { .. } => {
+                return None;
+            }
+        }
+        Some(self)
     }
 }

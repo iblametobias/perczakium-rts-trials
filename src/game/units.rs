@@ -89,6 +89,7 @@ pub struct Tasks {
     pub(super) pursuit: Option<SimVec2>,
     pub(super) hold: Option<SimVec2>,
     pub(super) patrol: bool,
+    pub(super) patrol_start: Option<OrderId>,
     pub(super) queue: VecDeque<OrderId>,
     /// The order being steered by. Lags behind while a new field is built
     pub(super) following: Option<OrderId>,

@@ -31,7 +31,7 @@ function fixture() {
   };
 }
 const row = (kind, offers, queue = [], construction = 0) =>
-  [0,0,0,kind,String(kind),100,200,queue.length,20,32,null,construction,false,false,queue,offers,2];
+  ({team:0,x:0,y:0,kind,id:String(kind),hp:100,maxHp:200,queueCount:queue.length,timer:20,size:32,rally:null,construction,speedUpgrade:false,cannonUnlocked:false,queue,offers,cap:2});
 
 test('HQ and producer reuse the same first task position; building stats remain visible', () => {
   const f = fixture();

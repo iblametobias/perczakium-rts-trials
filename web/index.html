@@ -21,9 +21,9 @@
   <div id="match-result" role="status" hidden></div>
   <section id="build-panel" aria-label="Building placement">
     <div class="build-options">
-      <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><rect class="building-detail" x="7.2" y="7.2" width="9.6" height="9.6"/></svg><span>Warehouse · 80 <kbd>G</kbd></span></button>
-      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): 20 mold / infantry"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="6"/></svg><span>Producer · 120 <kbd>P</kbd></span></button>
-      <button type="button" data-building="3" aria-pressed="false" title="Tower (T)"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="8"/></svg><span>Tower · 150 <kbd>T</kbd></span></button>
+      <button type="button" data-building="0" aria-pressed="false" title="Warehouse (G): resource drop-off"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><rect class="building-detail" x="7.2" y="7.2" width="9.6" height="9.6"/></svg><span>Warehouse <kbd>G</kbd></span></button>
+      <button type="button" data-building="1" aria-pressed="false" title="Producer (P): trains military units"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="6"/></svg><span>Producer <kbd>P</kbd></span></button>
+      <button type="button" data-building="3" aria-pressed="false" title="Tower (T)"><svg class="building-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24"/><circle class="building-detail" cx="12" cy="12" r="8"/></svg><span>Tower <kbd>T</kbd></span></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
       <button type="button" disabled aria-label="Empty building slot"></button>
@@ -90,7 +90,7 @@
   <div id="help" hidden>
     <button id="close-help" type="button" aria-label="Close controls hint" title="Close">×</button>
     <span class="touch-help">Pinch to zoom, drag two fingers to pan. <b>Select</b>: tap a unit or building, double-tap for the visible type, or drag to select units. <b>Move</b>: tap to order the selection. <b>Patrol</b>: choose a destination. Wall editing requires sandbox mode.</span>
-    <span class="mouse-help">Default bindings: <kbd>Alt</kbd>+<kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, press <kbd>R</kbd>, then right-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Press <kbd>A</kbd>, then right-click to attack-move. Ctrl+1–9 stores a control group, 1–9 recalls it. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click a production task to queue up to 10.</span>
+    <span class="mouse-help">Default bindings: <kbd>Alt</kbd>+<kbd>1</kbd>–<kbd>4</kbd> control a team, <kbd>0</kbd> observe, <kbd>H</kbd> holds position, press <kbd>R</kbd>, then left-click to patrol. Double-click a unit or building to select the same type on screen. Left-drag selects units, <kbd>Shift</kbd> adds, <kbd>Ctrl</kbd> removes. Right-click moves, attacks enemy targets, or sets producer rally points. Press <kbd>A</kbd>, then left-click to attack-move. Ctrl+1–9 stores a control group, 1–9 recalls it. F3 toggles debug stats. Delete removes selected buildings. Hold <kbd>Shift</kbd> for queued orders. Sandbox only: F1 cycles targets, B builds walls and V erases them. Arrows, screen edges and middle-drag pan. Wheel zooms. Ctrl-click a production task to queue up to 10.</span>
     <span id="connection"></span>
   </div>
 </main>
@@ -177,7 +177,6 @@
   const groups = new Map();
   const heldKeys = new Set();
   let currentPlayers = 4;
-  const BUILD_COSTS = [80, 120, 0, 150];
   let currentUnits = 1600;
   let currentMapPreset = 2;
   let currentOrientation = 'landscape';
@@ -295,7 +294,7 @@
           }
         }
       }
-      for (const [team, x, y, kind, id, hp, maxHp, queue, timer, size, rally, construction] of snapshot.buildings) {
+      for (const {team, x, y, kind, id, hp, maxHp, size, rally, construction} of snapshot.buildings) {
         ctx.fillStyle = COLORS[team];
         if (construction) { ctx.globalAlpha=.35; ctx.fillRect(x,y,size,size); ctx.globalAlpha=1; ctx.strokeStyle=COLORS[team]; ctx.strokeRect(x,y,size,size); }
         else ctx.fillRect(x, y, size, size);
@@ -421,7 +420,7 @@
     // Entity IDs are decimal strings, preserving the full 64-bit generation and index.
     const alive = new Set(snapshot.units.map(unit => unit[0]));
     for (const id of selected) if (!alive.has(id)) selected.delete(id);
-    const aliveBuildings = new Set(snapshot.buildings.filter(b => b[0] === activeTeam).map(b => b[4]));
+    const aliveBuildings = new Set(snapshot.buildings.filter(b => b.team === activeTeam).map(b => b.id));
     for (const id of selectedBuildings) if (!aliveBuildings.has(id)) selectedBuildings.delete(id);
     const matchResult = document.getElementById('match-result');
     matchResult.hidden = !snapshot.finished;
@@ -554,8 +553,8 @@
       return dx * dx + dy * dy < snapshot.unitStats[kind].radius ** 2;
     });
     if (valid) valid = !(snapshot.deposits ?? []).some(([dx,dy,a,,ax=dx,ay=dy]) => a > 0 && ((dx >= x && dx <= x+size && dy >= y && dy <= y+size) || (ax >= x && ax <= x+size && ay >= y && ay <= y+size)));
-    const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= (snapshot.buildingStats?.[buildingKind]?.cost ?? BUILD_COSTS[buildingKind]);
-    const available = buildingKind !== 2 || !snapshot.buildings.some(b => b[0] === activeTeam && b[3] === 2);
+    const affordable = activeTeam >= 0 && snapshot.resources[activeTeam] >= (snapshot.buildingStats?.[buildingKind]?.cost ?? Infinity);
+    const available = buildingKind !== 2 || !snapshot.buildings.some(b => b.team === activeTeam && b.kind === 2);
     return { x, y, size, valid: valid && affordable && available, affordable, available };
   }
   function currentBuilding() {
@@ -632,7 +631,7 @@
   confirmBuild.addEventListener('click', () => placeBuilding(currentBuilding()));
 
   function selectedBuildingRows() {
-    return snapshot?.buildings.filter(b => b[0] === activeTeam && selectedBuildings.has(b[4])) ?? [];
+    return snapshot?.buildings.filter(b => b.team === activeTeam && selectedBuildings.has(b.id)) ?? [];
   }
   const taskNames = ['Infantry', 'Cannon', 'Worker', 'Speed', 'Unlock', 'Scout', 'Heavy', 'Ranged'];
   const buildingNames = ['Warehouse', 'Producer', 'Headquarters', 'Tower'];
@@ -645,34 +644,34 @@
     const rows = selectedBuildingRows();
     panel.hidden = !rows.length || buildingKind !== null;
     if (panel.hidden) return;
-    const kind = rows.every(b => b[3] === rows[0][3]) ? rows[0][3] : null;
-    const name = kind === null ? 'Mixed buildings' : buildingNames[kind];
-    const sum = index => rows.reduce((total, b) => total + b[index], 0);
+    const kind = rows.every(b => b.kind === rows[0].kind) ? rows[0].kind : null;
+    const name = kind === null ? 'Mixed buildings' : snapshot.buildingStats?.[kind]?.name ?? buildingNames[kind];
+    const sum = field => rows.reduce((total, b) => total + b[field], 0);
     const set = (id, value) => document.getElementById(id).textContent = value;
     set('building-name', rows.length > 1 ? `${rows.length} ${name}` : name);
-    set('building-health', `HP ${sum(5).toFixed(0)} / ${sum(6).toFixed(0)}`);
-    document.getElementById('building-hp-bar').style.width = `${Math.max(0, Math.min(1, sum(5) / sum(6))) * 100}%`;
-    const sizes = [...new Set(rows.map(b => b[9]))];
+    set('building-health', `HP ${sum('hp').toFixed(0)} / ${sum('maxHp').toFixed(0)}`);
+    document.getElementById('building-hp-bar').style.width = `${Math.max(0, Math.min(1, sum('hp') / sum('maxHp'))) * 100}%`;
+    const sizes = [...new Set(rows.map(b => b.size))];
     set('building-size', sizes.length === 1 ? `Size: ${sizes[0]} × ${sizes[0]}` : 'Size: mixed');
     const [damage, range, reload] = snapshot.towerStats;
     set('building-role', [
       'Resource drop-off', 'Trains military units · Rally point',
       'Trains workers · Resource drop-off', `Attack: ${damage} dmg · ${range} range · ${reload}s`
     ][kind] ?? '');
-    set('building-upgrades', kind === 1 ? `Research: Speed ${rows[0][12] ? '✓' : '–'} · Cannon ${rows[0][13] ? '✓' : '–'}` : '');
-    const queue = sum(7), work = sum(11);
-    const queuedNames = rows.flatMap(b => b[14]).slice(0, 6).map(taskName).join(' · ');
-    const next = queue ? Math.min(...rows.filter(b => b[7] > 0).map(b => b[8])) / snapshot.ticksPerSecond : 0;
+    set('building-upgrades', kind === 1 ? `Research: Speed ${rows[0].speedUpgrade ? '✓' : '–'} · Cannon ${rows[0].cannonUnlocked ? '✓' : '–'}` : '');
+    const queue = sum('queueCount'), work = sum('construction');
+    const queuedNames = rows.flatMap(b => b.queue).slice(0, 6).map(taskName).join(' · ');
+    const next = queue ? Math.min(...rows.filter(b => b.queueCount > 0).map(b => b.timer)) / snapshot.ticksPerSecond : 0;
     set('building-queue', [
-      rows.some(b => b[3] === 1 || b[3] === 2) ? `Queue: ${queue}${queue ? ' · ' + next.toFixed(1) + 's to next' : ''}` : '',
+      rows.some(b => b.kind === 1 || b.kind === 2) ? `Queue: ${queue}${queue ? ' · ' + next.toFixed(1) + 's to next' : ''}` : '',
       work ? `Construction: ${work} work left` : '',
       queuedNames ? queuedNames + (queue > 6 ? ' …' : '') : ''
     ].filter(Boolean).join(' | '));
 
     const teamUnits = snapshot.units.filter(u => u[1] === activeTeam).length +
-      snapshot.buildings.filter(b => b[0] === activeTeam).flatMap(b => b[14]).filter(isSpawn).length +
+      snapshot.buildings.filter(b => b.team === activeTeam).flatMap(b => b.queue).filter(isSpawn).length +
       Object.entries(snapshot.mobileAbilities ?? {}).filter(([id]) => snapshot.units.some(u => u[0] === id && u[1] === activeTeam)).flatMap(([,a]) => a.queue).filter(isSpawn).length;
-    for (const id of new Set(rows.flatMap(b => b[15].map(([id]) => id)))) {
+    for (const id of new Set(rows.flatMap(b => b.offers.map(([id]) => id)))) {
       if (taskButtons.some(b => Number(b.dataset.task) === id)) continue;
       const button = document.createElement('button');
       button.type = 'button'; button.dataset.task = id;
@@ -684,7 +683,7 @@
     }
     for (const button of taskButtons) {
       const task = Number(button.dataset.task);
-      const offers = rows.flatMap(b => b[15].filter(([code]) => code === task).map(([, cost, , ore=0]) => ({cost, ore, cap: b[16]})));
+      const offers = rows.flatMap(b => b.offers.filter(([code]) => code === task).map(([, cost, , ore=0]) => ({cost, ore, cap: b.cap})));
       button.hidden = !offers.length;
       if (!offers.length) continue;
       const costs = offers.map(o => o.cost);
@@ -704,7 +703,7 @@
     emptyTaskSlots.forEach((slot, i) => { slot.hidden = i >= 9 - visibleActions; });
     // Single-type selection uses exact definition slots. Mixed selection uses
     // the union of the available actions to avoid cross-type slot collisions.
-    const exact = kind !== null && rows.some(b => b[15].some(o => o.length >= 3));
+    const exact = kind !== null && rows.some(b => b.offers.some(o => o.length >= 3));
     const setSlot = (element, slot) => {
       if (!element.style) return;
       element.style.gridColumn = slot === null ? '' : String(slot % 3 + 1);
@@ -713,7 +712,7 @@
     const occupied = new Set();
     for (const button of taskButtons) {
       const slot = exact && !button.hidden ? snapshot.taskStats?.[button.dataset.task]?.slot ??
-        rows.flatMap(b => b[15]).find(o => o[0] === Number(button.dataset.task))?.[2] : null;
+        rows.flatMap(b => b.offers).find(o => o[0] === Number(button.dataset.task))?.[2] : null;
       setSlot(button, slot ?? null);
       if (slot != null) occupied.add(slot);
     }
@@ -779,7 +778,7 @@
     if (!rows.length || activeTeam < 0 || taskBusy || scenarioBusy) return;
     const status = document.getElementById('task-status');
     taskBusy = true; status.textContent = ''; updateBuildingInfo();
-    try { await post('/api/building-task', { team: activeTeam, buildings: rows.map(b => b[4]), count, task }); }
+    try { await post('/api/building-task', { team: activeTeam, buildings: rows.map(b => b.id), count, task }); }
     catch (error) { status.textContent = error.message; }
     finally { taskBusy = false; updateBuildingInfo(); }
   }
@@ -825,12 +824,12 @@
     panY = point.y - before.y * scale - (canvas.clientHeight - worldHeight * scale) / 2;
   }
   function focusTeam() {
-    const hq = activeTeam < 0 ? null : snapshot?.buildings.find(b => b[0] === activeTeam && b[3] === 2);
+    const hq = activeTeam < 0 ? null : snapshot?.buildings.find(b => b.team === activeTeam && b.kind === 2);
     if (!hq) { fitView(); return; }
     const { worldWidth: w, worldHeight: h } = snapshot;
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
-    const x = hq[1] + hq[9] / 2, y = hq[2] + hq[9] / 2;
+    const x = hq.x + hq.size / 2, y = hq.y + hq.size / 2;
     const fit = Math.min(width / w, height / h);
     const scale = Math.max(fit, width / (2 * Math.max(1, Math.min(x, w - x))),
       height / (2 * Math.max(1, Math.min(y, h - y))));
@@ -853,7 +852,7 @@
       button.classList.toggle('active', buildingKind === null && button.dataset.tool === tool);
     }
     for (const button of document.querySelectorAll('[data-mod]')) {
-      button.hidden = buildingKind !== null || (button.dataset.for !== tool && !(tool === "attack" && button.dataset.for === "move"));
+      button.hidden = buildingKind !== null || (button.dataset.for !== tool && !((tool === "attack" || tool === "patrol") && button.dataset.for === "move"));
       button.classList.toggle('active', button.dataset.mod === modifier);
     }
   }
@@ -1076,8 +1075,8 @@
       for (const [id, team, x, y] of snapshot.units)
         if (team === activeTeam && x >= minX && x <= maxX && y >= minY && y <= maxY) apply(selected, id);
     } else {
-      const building = snapshot.buildings.find(([team,x,y,k,id,hp,maxHp,q,t,size]) => team === activeTeam && w.x >= x && w.x < x+size && w.y >= y && w.y < y+size);
-      let hit = building ? { id: building[4], type: 'building', kind: building[3] } : null;
+      const building = snapshot.buildings.find(({team,x,y,size}) => team === activeTeam && w.x >= x && w.x < x+size && w.y >= y && w.y < y+size);
+      let hit = building ? { id: building.id, type: 'building', kind: building.kind } : null;
       if (!hit) {
         let best = Infinity;
         const m = metrics();
@@ -1097,7 +1096,7 @@
             for (const [id, team, x, y, hp, kind] of snapshot.units)
               if (team === activeTeam && kind === hit.kind && x >= a.x && x <= b.x && y >= a.y && y <= b.y) apply(selected, id);
           } else {
-            for (const [team, x, y, kind, id, hp, maxHp, q, t, size] of snapshot.buildings)
+            for (const {team, x, y, kind, id, size} of snapshot.buildings)
               if (team === activeTeam && kind === hit.kind && x <= b.x && x+size >= a.x && y <= b.y && y+size >= a.y) apply(selectedBuildings, id);
           }
           lastClick = null;
@@ -1181,7 +1180,7 @@
       const group = groups.get(`${activeTeam}:${action.slice(13)}`);
       if (group && snapshot) {
         const aliveUnits = new Set(snapshot.units.filter(u => u[1] === activeTeam).map(u=>u[0]));
-        const aliveBuildings = new Set(snapshot.buildings.filter(b=>b[0] === activeTeam).map(b=>b[4]));
+        const aliveBuildings = new Set(snapshot.buildings.filter(b=>b.team === activeTeam).map(b=>b.id));
         selected = new Set(group.units.filter(id=>aliveUnits.has(id)));
         selectedBuildings = new Set(group.buildings.filter(id=>aliveBuildings.has(id)));
         dragStart = null; lastClick = null;

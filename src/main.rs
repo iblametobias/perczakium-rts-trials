@@ -646,7 +646,11 @@ async fn run_session(
                                 append: shift,
                             }
                         } else if order.starts_with("patrol") {
-                            Command::Patrol { units, destination }
+                            Command::Patrol {
+                                units,
+                                destination,
+                                append: shift,
+                            }
                         } else if let Some(target) = scene.game.attack_target_at(
                             team,
                             destination,
@@ -1292,17 +1296,18 @@ fn draw_build_buttons(
         shapes::draw_rectangle(r.x, r.y, r.w, r.h, fill);
         shapes::draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, colors::GRAY);
         let Some(kind) = kind else { continue };
-        let label = match kind {
-            BuildingType::Warehouse => "Store 80 (G)",
-            BuildingType::Producer => "Prod. 120 (P)",
-            BuildingType::Tower => "Tower 150 (T)",
-            BuildingType::Headquarters => continue,
+        let shortcut = match kind {
+            BuildingType::Warehouse => "G",
+            BuildingType::Producer => "P",
+            BuildingType::Tower => "T",
+            BuildingType::Headquarters => "",
         };
+        let label = format!("{} {} ({shortcut})", kind.name(), kind.cost());
         let size = (r.h * 0.45).min(r.w * 0.5);
         let p = Vec2::new(r.x + (r.w - size) / 2.0, r.y + 3.0);
         Renderer::draw_building_icon(kind, p, size, team_color);
         draw_fit_text(
-            label,
+            &label,
             r.x + 2.0,
             r.y + r.h - 3.0,
             r.w - 4.0,

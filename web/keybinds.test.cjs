@@ -6,13 +6,13 @@ const bindings = require('../keybinds.json');
 test('sequence, mismatch, ordinary click and modifier chord', () => {
   const keys = new KeyMatcher(bindings);
   assert.equal(keys.press(['A']), null);
-  assert.equal(keys.press(['RMB']), 'attack_move');
+  assert.equal(keys.press(['LMB']), 'attack_move');
   assert.equal(keys.press(['RMB']), 'order');
   keys.press(['A']);
-  assert.equal(keys.press(['LMB']), 'select');
+  assert.equal(keys.press(['RMB']), 'order');
   assert.equal(keys.press(['RMB']), 'order');
   keys.press(['A']);
-  assert.equal(keys.press(['RMB', 'shift']), 'attack_move_queue');
+  assert.equal(keys.press(['LMB', 'shift']), 'attack_move_queue');
   assert.equal(keys.press(['1', 'ctrl']), 'bind_group_1');
 });
 

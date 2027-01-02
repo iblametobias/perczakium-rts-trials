@@ -2,7 +2,7 @@ use crate::{s, sim_math::*};
 
 use crate::{
     map::Map,
-    spatial_index::{SpacialIndex, SpacialyIndexable},
+    spatial_index::{SpatialIndex, SpatiallyIndexable},
 };
 
 use crate::example::TEST_UNIT_COLLIDER;
@@ -393,7 +393,7 @@ fn next_phase(
 }
 
 fn avoidance(
-    grid: &SpacialIndex<Body>,
+    grid: &SpatialIndex<Body>,
     this: hecs::Entity,
     pos: SimVec2,
     vel: SimVec2,
@@ -492,7 +492,7 @@ pub struct Body {
     pub group: Option<(OrderId, SimScalar)>,
 }
 
-impl SpacialyIndexable for Body {
+impl SpatiallyIndexable for Body {
     fn position(&self) -> SimVec2 {
         self.position
     }

@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{map::TILE_SIZE, s, sim_math::*};
 use hecs::Entity;
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::VecDeque,
+    hash::{Hash, Hasher},
+};
 
 pub const LOAD: u32 = 20;
 pub(super) const WORK_RANGE: SimScalar = s!(9);
@@ -39,7 +42,7 @@ enum Job {
     Build(Entity),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Worker {
     pub cargo: u32,
     pub cargo_kind: ResourceKind,
@@ -47,6 +50,8 @@ pub struct Worker {
     job: Job,
     timer: u32,
     manual: bool,
+    stopped: bool,
+    queued_jobs: VecDeque<Job>,
 }
 impl Default for Worker {
     fn default() -> Self {
@@ -57,6 +62,8 @@ impl Default for Worker {
             job: Job::Idle,
             timer: 0,
             manual: false,
+            stopped: false,
+            queued_jobs: VecDeque::new(),
         }
     }
 }
@@ -65,6 +72,12 @@ impl Worker {
         self.job = Job::Idle;
         self.timer = 0;
         self.manual = true;
+        self.stopped = false;
+        self.queued_jobs.clear();
+    }
+    pub(super) fn stop(&mut self) {
+        self.pause();
+        self.stopped = true;
     }
     pub(super) fn hash_state(&self, hash: &mut impl Hasher) {
         self.cargo.hash(hash);
@@ -73,6 +86,8 @@ impl Worker {
         self.job.hash(hash);
         self.timer.hash(hash);
         self.manual.hash(hash);
+        self.stopped.hash(hash);
+        self.queued_jobs.hash(hash);
     }
 }
 
@@ -255,6 +270,7 @@ impl Game {
         &mut self,
         units: &[hecs::Entity],
         point: SimVec2,
+        append: bool,
     ) -> Vec<hecs::Entity> {
         let mut ordinary = Vec::new();
         // One immutable geometry snapshot for this command, not one per worker.
@@ -292,12 +308,26 @@ impl Game {
                 && let Ok(mut w) = self.entities.get::<&mut Worker>(id)
                 && !self.is_eliminated(team)
             {
+                let active_move = self
+                    .entities
+                    .get::<&Tasks>(id)
+                    .is_ok_and(|t| !t.patrol && !t.queue.is_empty() && t.hold.is_none());
+                if append && !w.stopped && (active_move || self.job_valid(w.job)) {
+                    // Work orders are indefinite by default. Queued work advances
+                    // after the current movement or completed work/delivery cycle.
+                    if w.queued_jobs.len() < 64 {
+                        w.queued_jobs.push_back(job);
+                    }
+                    continue;
+                }
                 if let Job::Mine(i) = job {
                     w.preferred = Some(self.economy_state.deposits[i].kind);
                 }
                 w.job = job;
                 w.timer = 0;
                 w.manual = false;
+                w.stopped = false;
+                w.queued_jobs.clear();
                 true
             } else {
                 false
@@ -363,11 +393,11 @@ impl Game {
             .entities
             .query::<(hecs::Entity, &Worker, &Position, &TeamMember)>()
             .iter()
-            .map(|(id, w, p, t)| (id, *w, p.0, t.0))
+            .map(|(id, w, p, t)| (id, w.clone(), p.0, t.0))
             .collect();
         workers.sort_unstable_by_key(|w| w.0);
         for (id, mut w, pos, team) in workers {
-            if self.is_eliminated(team) {
+            if self.is_eliminated(team) || w.stopped {
                 continue;
             }
             if w.manual {
@@ -395,8 +425,20 @@ impl Game {
                 } else {
                     None
                 };
+                while w
+                    .queued_jobs
+                    .front()
+                    .is_some_and(|job| !self.job_valid(*job))
+                {
+                    w.queued_jobs.pop_front();
+                }
                 w.job = if let Some(b) = dropoff {
                     Job::Deliver(b)
+                } else if let Some(job) = w.queued_jobs.pop_front() {
+                    if let Job::Mine(i) = job {
+                        w.preferred = Some(self.economy_state.deposits[i].kind);
+                    }
+                    job
                 } else if let Some(b) = self.closest_building(team, pos, |b| b.construction != 0) {
                     Job::Build(b)
                 } else if w.cargo == LOAD {
@@ -498,6 +540,76 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn player_stop_persists_and_explicit_job_resumes_work() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        let pos = SimVec2::from_ints(80, 80);
+        game.economy_state.deposits.push(ResourceDeposit {
+            position: pos,
+            remaining: 100,
+            kind: ResourceKind::Mold,
+            access: None,
+        });
+        let worker = game.spawn_worker(pos, TeamMember(team));
+        game.queue_next_command(super::super::Command::ClearOrders {
+            units: vec![worker],
+        })
+        .unwrap();
+        for _ in 0..60 {
+            game.update();
+        }
+        assert_eq!(game.deposits()[0].remaining, 100);
+        assert!(game.entities.get::<&Worker>(worker).unwrap().stopped);
+        game.queue_next_command(super::super::Command::Order {
+            units: vec![worker],
+            destination: pos,
+            append: false,
+        })
+        .unwrap();
+        for _ in 0..20 {
+            game.update();
+        }
+        assert_eq!(game.deposits()[0].remaining, 80);
+        assert!(!game.entities.get::<&Worker>(worker).unwrap().stopped);
+    }
+
+    #[test]
+    fn queued_worker_job_does_not_replace_active_move() {
+        let mut game = Game::new(SimVec2::from_ints(320, 320));
+        let team = game.spawn_team();
+        let pos = SimVec2::from_ints(80, 80);
+        let deposit = SimVec2::from_ints(160, 160);
+        game.economy_state.deposits.push(ResourceDeposit {
+            position: deposit,
+            remaining: 100,
+            kind: ResourceKind::Ore,
+            access: None,
+        });
+        let worker = game.spawn_worker(pos, TeamMember(team));
+        game.order([worker], SimVec2::from_ints(100, 100), false);
+        let previous = game.entities.get::<&Tasks>(worker).unwrap().queue.clone();
+        assert!(
+            game.assign_worker_command(&[worker], deposit, true)
+                .is_empty()
+        );
+        assert_eq!(game.entities.get::<&Tasks>(worker).unwrap().queue, previous);
+        assert_eq!(
+            game.entities
+                .get::<&Worker>(worker)
+                .unwrap()
+                .queued_jobs
+                .front(),
+            Some(&Job::Mine(0))
+        );
+        game.clear_orders([worker]); // simulate completion of the preceding manual movement
+        game.update_workers();
+        assert_eq!(
+            game.entities.get::<&Worker>(worker).unwrap().job,
+            Job::Mine(0)
+        );
+    }
+
     #[test]
     fn workers_share_a_destination_without_military_orders() {
         let mut game = Game::new(SimVec2::from_ints(320, 320));

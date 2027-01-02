@@ -168,3 +168,6 @@ body.touch #build-panel kbd { display: none; }
 
 #unit-abilities { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
 #unit-abilities:empty { display: none; }
+
+body:not(.touch) #float { position: absolute; z-index: 3; top: 8px; right: 8px; display: block; }
+body:not(.touch) #float > :not(#fit) { display: none; }

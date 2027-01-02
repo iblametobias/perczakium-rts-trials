@@ -183,9 +183,17 @@ impl Selection {
     }
 
     /// Only explicitly selected units receive orders.
-    pub fn recipients(&mut self, game: &mut Game, _team: hecs::Entity) -> Vec<hecs::Entity> {
+    pub fn recipients(&mut self, game: &mut Game, team: hecs::Entity) -> Vec<hecs::Entity> {
         self.retain_alive(game);
-        self.units.iter().copied().collect()
+        self.units
+            .iter()
+            .copied()
+            .filter(|&id| {
+                game.entities
+                    .get::<&crate::game::TeamMember>(id)
+                    .is_ok_and(|member| member.0 == team)
+            })
+            .collect()
     }
 
     pub fn draw_box(&self, screen: Vec2, camera: &Camera) {

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     example::TestWorld,
-    game::{Command, Game, TeamMember},
+    game::{Command, Game},
 };
 
 /// Ticks between state hash reports, has to stay well below the server's lag limit
@@ -26,6 +26,7 @@ pub struct Client {
     last: Instant,
     frames: VecDeque<Frame>,
     start: Option<Start>,
+    last_received_tick: u64,
     /// First tick at which peers disagreed
     pub desync: Option<u64>,
 }
@@ -54,6 +55,7 @@ impl Client {
             last: Instant::now(),
             frames: VecDeque::new(),
             start: None,
+            last_received_tick: 0,
             desync: None,
         })
     }
@@ -68,6 +70,9 @@ impl Client {
         while let Some(bytes) = self.renet.receive_message(DefaultChannel::ReliableOrdered) {
             match ServerMessage::decode(&bytes).ok_or("malformed server message")? {
                 ServerMessage::Start(start) => {
+                    if self.start.is_some() {
+                        return Err("duplicate start message".into());
+                    }
                     if start.ruleset != crate::game::stats().fingerprint {
                         return Err(
                             "server and client unit stats differ; use the same data/units.json"
@@ -76,7 +81,21 @@ impl Client {
                     }
                     self.start = Some(start);
                 }
-                ServerMessage::Frame(frame) => self.frames.push_back(frame),
+                ServerMessage::Frame(frame) => {
+                    let start = self.start.ok_or("frame before start")?;
+                    if Some(frame.tick) != self.last_received_tick.checked_add(1)
+                        || usize::try_from(frame.tick).is_err()
+                        || frame
+                            .commands
+                            .iter()
+                            .any(|(player, _)| *player >= start.players)
+                        || self.frames.len() >= 80
+                    {
+                        return Err("invalid server frame".into());
+                    }
+                    self.last_received_tick = frame.tick;
+                    self.frames.push_back(frame);
+                }
                 ServerMessage::Desync { tick } => self.desync = Some(tick),
             }
         }
@@ -110,11 +129,11 @@ impl Client {
         let Some(frame) = self.frames.pop_front() else {
             return false;
         };
-        assert_eq!(
-            frame.tick,
-            scene.game.current_tick() as u64 + 1,
-            "tick out of sequence"
-        );
+        if Some(frame.tick) != (scene.game.current_tick() as u64).checked_add(1) {
+            self.frames.clear();
+            self.renet.disconnect();
+            return false;
+        }
 
         for (player, command) in frame.commands {
             let Some(&team) = scene.teams.get(player) else {
@@ -166,40 +185,6 @@ fn ignore_transient(result: Result<(), NetcodeTransportError>) -> Result<(), Str
     }
 }
 
-/// Drops whatever a player may not command. Every peer does this on the same state.
-pub(super) fn restrict(game: &Game, team: hecs::Entity, mut command: Command) -> Option<Command> {
-    if game.match_finished() {
-        return None;
-    }
-    match &mut command {
-        Command::Order { units, .. }
-        | Command::AttackMove { units, .. }
-        | Command::AttackTarget { units, .. }
-        | Command::ClearOrders { units }
-        | Command::HoldPosition { units }
-        | Command::Patrol { units, .. } => {
-            units.retain(|&unit| {
-                game.entities.satisfies::<&crate::game::Unit>(unit)
-                    && game
-                        .entities
-                        .get::<&TeamMember>(unit)
-                        .is_ok_and(|member| member.0 == team)
-            });
-        }
-        Command::PlaceBuilding { team: target, .. }
-        | Command::QueueBuildingTask { team: target, .. }
-        | Command::QueueBuildingTasks { team: target, .. }
-        | Command::CancelBuildingTasks { team: target, .. }
-        | Command::Rally { team: target, .. }
-        | Command::DeleteBuildings { team: target, .. } => {
-            if *target != team {
-                return None;
-            }
-        }
-        // Debug commands are never legal in multiplayer.
-        Command::SetTile { .. } | Command::SetTeamTask { .. } | Command::ClearTeamTask { .. } => {
-            return None;
-        }
-    }
-    Some(command)
+pub(super) fn restrict(game: &Game, team: hecs::Entity, command: Command) -> Option<Command> {
+    command.restrict(game, team)
 }

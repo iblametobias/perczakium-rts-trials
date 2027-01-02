@@ -1,11 +1,11 @@
 use crate::{s, sim_math::*};
 
-pub trait SpacialyIndexable: Copy {
+pub trait SpatiallyIndexable: Copy {
     fn position(&self) -> SimVec2;
     const DUMMY: Self;
 }
 
-pub struct SpacialIndex<T: SpacialyIndexable> {
+pub struct SpatialIndex<T: SpatiallyIndexable> {
     dimensions: TileVec2,
     cell_size: SimScalar,
 
@@ -18,7 +18,7 @@ pub struct SpacialIndex<T: SpacialyIndexable> {
     home: Vec<SimVec2>,
 }
 
-impl<T: SpacialyIndexable> SpacialIndex<T> {
+impl<T: SpatiallyIndexable> SpatialIndex<T> {
     pub fn new(size: SimVec2, cell_size: SimScalar) -> Self {
         let dimensions = grid_dimensions(size, cell_size);
         assert!(dimensions.x > 0 && dimensions.y > 0 && cell_size > s!(0));
@@ -166,7 +166,7 @@ mod tests {
     use super::*;
     #[derive(Copy, Clone)]
     struct Item(SimVec2, u32);
-    impl SpacialyIndexable for Item {
+    impl SpatiallyIndexable for Item {
         fn position(&self) -> SimVec2 {
             self.0
         }
@@ -174,7 +174,7 @@ mod tests {
     }
     #[test]
     fn stable_neighbors_and_pairs() {
-        let mut index = SpacialIndex::new(SimVec2::from_ints(32, 32), s!(8));
+        let mut index = SpatialIndex::new(SimVec2::from_ints(32, 32), s!(8));
         index.rebuild([
             Item(SimVec2::from_ints(7, 8), 1),
             Item(SimVec2::from_ints(8, 8), 2),
@@ -192,3 +192,7 @@ mod tests {
         );
     }
 }
+
+// Compatibility with the original spelling.
+pub use SpatialIndex as SpacialIndex;
+pub use SpatiallyIndexable as SpacialyIndexable;

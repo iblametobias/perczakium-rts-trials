@@ -20,15 +20,16 @@ For direct launch, use `--offline`, `--sandbox`, `--host [players]` or `--join a
 | `Shift` + select | Add to the selection |
 | `Ctrl` + select | Remove from the selection |
 | `Right Click` | Move units, attack clicked enemy, or set selected producers’ rally point |
-| Press `A`, then right-click | Attack-move (pursue visible enemies, then continue) |
+| Press `A`, then left-click | Attack-move (pursue visible enemies, then continue) |
 | `Delete` | Delete selected owned buildings (deleting HQ forfeits the match) |
 | `Shift` + `Right Click` | Queue the order after the current ones |
-| `E` | Clear the queue and stop |
+| `E` | Clear the queue and stop (workers suspend automatic work until a new order) |
 | `H` | Hold current position (workers suspend work) |
-| Press `R`, then right-click | Attack-patrol between the starting centroid and destination |
+| Press `R`, then left-click | Attack-patrol between the starting centroid and destination |
 | Cancel queue / Ctrl + click | Cancel last 1 / up to 10 tasks per selected building and refund their cost |
 | `F1` | Cycle team targets (sandbox only) |
 | `F3` | Toggle debug stats |
+| `F` / `F11` | Toggle fullscreen |
 | `B` (hold) | Build walls under the cursor (sandbox only) |
 | `V` (hold) | Erase walls under the cursor (sandbox only) |
 | `G` / `P` / `T` | Choose Warehouse / Producer / Tower (also in the building palette) |
@@ -38,17 +39,17 @@ For direct launch, use `--offline`, `--sandbox`, `--host [players]` or `--join a
 
 ## Keybind configuration
 
-Both clients load `keybinds.json` from their working directory (compiled defaults are used if the file is absent). Restart the native client or reload the browser page after editing. The table above lists defaults.
+Both clients load `keybinds.json` from their working directory (overrides merge with the compiled defaults; missing actions keep their defaults). Restart the native client or reload the browser page after editing. The table above lists defaults.
 
 ```json
 {
-  "attack_move": [["A"], ["RMB"]],
-  "attack_move_queue": [["A"], ["SHIFT", "RMB"]],
+  "attack_move": [["A"], ["LMB"]],
+  "attack_move_queue": [["A"], ["SHIFT", "LMB"]],
   "bind_group_1": [["CTRL", "1"]]
 }
 ```
 
-Each action maps to one or two unordered key chords. Press and release A, then RMB, to attack-move. If a standalone chord also starts a sequence, both the action and the waiting state activate. A second matching chord takes priority over its standalone action. A nonmatching chord clears the prefix and is processed normally (A then LMB selects normally, not attack-move). Modifier presses alone do not consume the prefix; a held modifier is part of the next chord. The matcher has no timeout. Escape and changing input contexts cancel waiting. Held camera and painting controls remain continuous. Touch tools remain direct commands.
+Each action maps to one or two unordered key chords. Press and release A, then LMB, to attack-move. If a standalone chord also starts a sequence, both the action and the waiting state activate. A second matching chord takes priority over its standalone action. A nonmatching chord clears the prefix and is processed normally (A then RMB issues a normal order). Modifier presses alone do not consume the prefix; a held modifier is part of the next chord. The matcher has no timeout. Escape and changing input contexts cancel waiting. Held camera and painting controls remain continuous. Touch tools remain direct commands.
 
 ## Multiplayer
 
@@ -68,23 +69,23 @@ frames, playback state, network underruns and waits on flow-field jobs. A prolon
 network interruption still pauses playback, and slow simulation ticks still affect
 rendering because simulation and rendering share a thread.
 
-Everyone needs the same build. Each player controls one team. Debug wall editing and team-wide target cycling are disabled in multiplayer and normal offline games. Launch either the native or web binary with `--sandbox` to enable those tools offline. There is no encryption or authentication (LAN or VPN only), and no rejoining.
+Everyone needs the same build. Each player controls one team. Debug wall editing and team-wide target cycling are disabled in multiplayer and normal offline games. Launch either the native or web binary with `--sandbox` to enable those tools offline. There is no encryption or authentication for the native relay (LAN or VPN only), and no rejoining. A disconnected player’s team remains in the simulation. The relay accepts at most 64 commands per player per tick, 5000 IDs per command, and a 48 KiB burst budget replenished at 4 KiB per tick. The network match configuration supports 512–4096 world units per axis and a population cap up to 5000 per team.
 
 ## Buildings
 
-Each participating team starts with 250 resources, one worker and a completed HQ. The camera starts centred on your HQ and refocuses when switching teams. Use Fit in the browser to see the entire map. HQ trains workers for 30 resources (3 s). Workers automatically collect up to 20 resources in 2 s and deliver them to the closest completed warehouse (HQ is a fallback). Ore forms long, seeded, connected veins through open terrain from every HQ towards a shared central hub. Deposits hold 80 resources within 160 units of any HQ, 160 within 320 units, and 320–440 farther away, encouraging expansion along the veins. Workers prioritize unfinished buildings when not carrying resources or when no completed drop-off exists. Right-click a deposit or blueprint to assign a worker.
+Each participating team starts with 250 mold, one worker and a completed HQ. The camera starts centred on your HQ and refocuses when switching teams. Use Fit in the browser to see the entire map. HQ trains workers for 30 mold (3 s). Workers collect up to 20 mold in 1 s or 20 ore in 8 s, delivering loads to the closest completed warehouse (HQ is a fallback). Mold deposits contain 60 each; ore seams contain 400 each, except 40-unit starter seams. Workers prefer mold until explicitly assigned to ore or mold is exhausted. Workers prioritize unfinished buildings when not carrying resources or when no completed drop-off exists. Right-click a deposit or blueprint to assign a worker. Shift-right-click queues a work assignment behind current movement or a work/delivery cycle; an ordinary movement order cancels queued work. Shift-left-click after A or R queues attack-move or patrol. A queued patrol runs its preceding movement waypoints once before looping.
 
-Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains infantry, scouts, heavy infantry and ranged units, researches +50% speed for future infantry, scouts, heavy and ranged units (180, 15 s) and unlocks cannon production (250, 20 s). Both upgrades apply to the entire team, including future producers. Each research task can only be pending once per team. Existing units, cannons and workers retain their original speed. Cannons cost 600 and take 12 s. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Cancel removes the most recently queued task per selected building and refunds its full cost, even if it is currently active. Ctrl-click cancels up to ten per building. Destroying a building does not refund its queue. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
+Place a Warehouse (80 resources, 5 worker-seconds) or Producer (120 resources, 8 worker-seconds) to reserve a footprint and create a blueprint. Workers complete construction, multiple workers accelerate it. A Producer trains infantry, scouts, heavy infantry and ranged units, researches +50% speed for future infantry, scouts, heavy and ranged units (1500 mold, 15 s) and unlocks cannon production (5% of the initial map ore reserve, 20 s). Both upgrades apply to the entire team, including future producers. Each research task can only be pending once per team. Existing units, cannons and workers retain their original speed. Cannons cost 600 mold + 400 ore and take 12 s. Production queues reserve resources and population for unit tasks, and Ctrl-click queues up to 10. Cancel removes the most recently queued task per selected building and refunds its full cost, even if it is currently active. Ctrl-click cancels up to ten per building. Destroying a building does not refund its queue. Rally points shared by producers form one group. F3 toggles the debug stats. The cannon has 200–400 edge-to-edge range, 35 damage, half its former splash area, double radius, quadruple mass and half its former speed. All units turn at 15 degrees per tick and drive forward.
 
 A Tower (150 resources, 9 worker-seconds) has 650 HP and automatically deals 18 damage once per second to the nearest visible hostile unit within 80 units of its footprint. It does not attack buildings or fire during construction.
 
 Choose a team, then a building in the palette or press G/P/T. Normal matches provide headquarters at the start. The green or red preview reflects availability, affordability and the tile-aligned footprint (4×4 tiles). Click to place, or on touch/pen tap to preview and press Place. Right click, Escape or Cancel exits placement mode. Purchases reserve space and resources at the scheduled tick if the footprint is clear and the team has resources; workers must finish construction. Multiplayer commands are restricted to your own team; competing commands are resolved in relay order. A valid preview is advisory because the simulation rechecks it when the command executes.
 
-The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. Each team starts with one completed HQ and cannot build another while it exists. In scenarios without an HQ, its blueprint is free and takes 8 worker-seconds to build. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
+The Headquarters occupies 8×8 tiles (four times regular building area) and has 2,000 HP. Each team starts with one completed HQ and cannot build another while it exists. The simulation supports a free HQ blueprint taking 8 worker-seconds in custom scenarios, but normal client palettes intentionally omit the HQ because every participant starts with one. Losing the HQ, or losing every worker before a completed HQ exists, eliminates the team, stops its orders, combat and production. The last surviving team wins; simultaneous elimination of all remaining teams is a draw. Single-team sandbox matches do not end automatically. Deleting your own building does not refund resources.
 
 Right-click with producers selected to set their rally points. Newly produced units automatically move there, sharing a formation and flow field with other producers at that destination. Cannons have 100 HP, a 3 s reload and 35 nominal damage at one tile. Splash follows inverse-square falloff out to approximately 4.24 tiles. It damages enemies only, including buildings.
 
-Normal matches generate terrain from two six-octave fixed-point 2D Perlin FBM fields, with clear spawn zones and connected spawn areas. The multiplayer host sends the map seed and participant count in the start message. The offline/web sandbox supports up to four manually controlled teams. The stress fixture retains the original walls and pre-spawned armies.
+Normal matches generate weighted cellular terrain with eroded mountain boundaries, ponds and water cores, clear spawn zones and connected spawn areas. The multiplayer host sends the map seed and participant count in the start message. The offline/web sandbox supports up to four manually controlled teams. The stress fixture retains the original walls and pre-spawned armies.
 
 ## Unit roster
 
@@ -94,12 +95,12 @@ All costs and combat values are initial balance values, subject to playtests. Sp
 |---|---:|---:|---:|---:|---:|---|
 | Infantry | 20 | 3 s | 100 | 20 | 1.6 | 8 melee / 0.5 s, 5 ranged / 1.5 s |
 | Scout | 25 | 2.5 s | 55 | 32 | 1.2 | 4 melee / 0.6 s |
-| Heavy | 55 | 6 s | 220 | 14 | 2.4 | 15 melee / 0.7 s |
-| Ranged | 40 | 4.5 s | 75 | 18 | 1.6 | 12 damage / 1.2 s, 2–64 range |
-| Cannon | 600 | 12 s | 100 | 10 | 3.2 | 35 splash / 3 s, 200–400 range |
+| Heavy | 100 mold + 100 ore | 6 s | 220 | 14 | 2.4 | 15 melee / 0.7 s |
+| Ranged | 40 mold + 10 ore | 4.5 s | 75 | 18 | 1.6 | 12 damage / 1.2 s, 2–64 range |
+| Cannon | 600 mold + 400 ore | 12 s | 100 | 10 | 3.2 | 35 splash / 3 s, 200–400 range |
 | Worker | 30 | 3 s | 100 | 20 | 1.6 | Unarmed |
 
-Infantry remains the original general-purpose hybrid unit. Scouts are faster and weaker, heavies anchor the front, ranged units fight from behind, and workers collect resources. All units use fixed-point stats.
+Units fire while idle, holding position or on attack orders, not during ordinary moves. Infantry remains the original general-purpose hybrid unit. Scouts are faster and weaker, heavies anchor the front, ranged units fight from behind, and workers collect resources. All units use fixed-point stats.
 
 ## Economic pathfinding
 
@@ -110,7 +111,7 @@ workers approach the cheapest reachable side instead of chasing a moving
 approach point. Orders issued to soldiers and manual worker move orders retain the
 existing crowd-aware military flow fields and formations.
 
-Economic fields use static terrain costs, a 21-bucket reverse Dijkstra queue, and
+Economic fields use static terrain costs, a 147-bucket reverse Dijkstra queue, and
 shared, lazily memoized terrain edges. Steering uses local collision avoidance
 and bounded four-tile lookahead rather than full-map string pulling.
 Searches consume at most 8192 queue pops per simulation tick, including stale
@@ -126,10 +127,10 @@ paths; depleted deposit fields are removed. Static economic fields need no
 periodic crowd refresh. All scheduling and eviction use deterministic order and
 tick counters, never elapsed time.
 
-`economic_fields` measures economic cache and search work per tick.
+`update_economic_fields` measures economic cache and search work per tick.
 `economic_flow_stats()` reports completed cached fields, pending/in-progress
 fields, total builds, cached destination reactivations and the last tick's queue
-pops. `flow_fields` and flow batch waits continue to report military routing.
+pops. `update_flow_fields` and flow batch waits continue to report military routing.
 
 Run the worker-only performance fixture:
 
@@ -143,32 +144,34 @@ A move order gives every unit a post in a block about `sqrt(n)` wide, centred on
 
 ## Browser viewer
 
-A separate headless binary runs the demo simulation and serves a browser-based canvas viewer. It does not open a Macroquad window and adds no dependencies.
+A separate headless binary runs the demo simulation and serves a browser-based canvas viewer. It does not open a Macroquad window.
 
 ```sh
 cargo run --release --bin web
 ```
 
-Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, per-team population cap presets (200 to 5000), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, and 8x is double-size). Changing either preset restarts the scenario with the selected settings.
+Open <http://127.0.0.1:8080> in your browser. The browser has separate top and bottom docks. The top dock (F3 to show) reports the simulation tick, measured ticks per second, average and peak update time, active unit count, and map dimensions. The bottom dock contains team controls, per-team population cap presets (200 to 5000), and map-area presets (1x is quarter-size, 2x is half-size, 4x is the original size, 8x is double-size, and 16x is quadruple-size by area). Select landscape or portrait, 1–4 players and the desired population cap, then press Apply / new map to restart the scenario.
 
-Browser controls: Alt+1–4 control a team, Ctrl+1–9 stores a group, 1–9 recalls it, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, press A, then right-click to attack-move, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `H` holds position, press R, then right-click to patrol, and in sandbox mode only `F1` cycles team targets, `B` builds walls, `V` erases walls; arrow keys, screen edges and middle-drag pan, and the wheel zooms.
+Browser controls: Alt+1–4 control a team, Ctrl+1–9 stores a group, 1–9 recalls it, `0` observes, left-drag selects units, double-click selects visible entities of the same type, `Shift` adds to the selection, `Ctrl` removes, right-click issues a move, explicit attack, or rally order, press A, then left-click to attack-move, Delete removes selected buildings, `Shift` + right-click queues it, `E` stops the selected units, `H` holds position, press R, then left-click to patrol, and in sandbox mode only `F1` cycles team targets, hold `B` or `V` while dragging the mouse to build or erase walls; arrow keys, screen edges and middle-drag pan, and the wheel zooms.
 
-Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Patrol` (tap a destination); `Wall` and `Erase` are available in sandbox mode. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
+Touch controls: pinch zooms and two fingers pan with any tool. The toolbar picks what one finger does: `Pan`, `Select` (tap or box, with `Add`/`Remove` toggles), `Move` and `Attack move` (tap to order, with a `Queue` toggle), `Patrol` (tap a destination, with a `Queue` toggle); `Wall` and `Erase` are available in sandbox mode. `Stop` and `Fit` float over the map. Team, population cap, map size and `Next targets` are in the menu on phones and in the bottom dock on tablets. Narrow or short screens get a smaller top dock.
 
-The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, pass a bind address explicitly:
+The server binds to `127.0.0.1:8080` by default. To expose it to other devices on a trusted network, configure a private password of at least 16 characters, then pass a bind address explicitly:
 
 ```sh
+export PERCZAKIUM_WEB_TOKEN=YOUR_PRIVATE_PASSWORD
 cargo run --release --bin web -- --bind 0.0.0.0:8080
 ```
 
-Binding to `0.0.0.0` exposes the command API to the network. Use it only on a trusted network.
+Open the server IP and port in your browser and authenticate as user `rts` with the configured password. The web viewer requires a matching Host and, when supplied, Origin, as well as JSON for POST requests. HTTP Basic authentication is not encrypted, so use a trusted network or VPN only. Local processes remain trusted unless you also set a password for loopback use.
 
 ## Defaults
 
 - 4 teams, each with one worker, one completed HQ and 250 resources.
 - 20 simulation ticks per second.
 - Map size: 1920 × 1080.
-- Profiler displayed during simulation.
+- Native population cap: 800 per team.
+- Profiler hidden by default; F3 toggles it. Statistics retain the latest 8192 samples per profiler.
 
 ## Simulation architecture
 
@@ -191,6 +194,7 @@ Edit `data/units.json` and restart the game. The file contains an array of unit 
 - `id`: stable numeric identity (0–255). Keep the existing IDs 0–9 unchanged. New mobile types use free IDs from 10 onwards.
 - `name`: unique machine-readable name used by spawn and upgrade references.
 - `hp`: maximum health. Exactly one of `movement` and `building` is required.
+- `vision`: sight radius in world units, required for every definition.
 - `movement`: radius, speed (world units/sec), mass, resistance per unit mass, formation rank, optional worker flag and speed-research multiplier.
 - `building`: footprint side in tiles, placement cost, construction work and optional rally support. The four built-in building roles retain their existing placement and economy code.
 - `attack`: zero or one melee attack and one projectile-based ranged attack for a mobile unit. A building supports one direct attack. Damage, min/max range, reload, projectile speed/radius/TTL and splash are data-driven. Reload and TTL use simulation ticks.

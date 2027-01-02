@@ -196,6 +196,7 @@ fn new_commands_respect_ownership_and_debug_is_disabled() {
         Command::Patrol {
             units: vec![foreign, own],
             destination,
+            append: false,
         },
     );
     assert!(matches!(restricted,Some(Command::Patrol { units, .. }) if units==vec![own]));

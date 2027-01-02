@@ -13,7 +13,7 @@ use crate::{
     map::{Map, TILE_SIZE},
     s,
     sim_math::*,
-    spatial_index::{SpacialIndex, SpacialyIndexable},
+    spatial_index::{SpatialIndex, SpatiallyIndexable},
 };
 
 use super::{
@@ -165,7 +165,7 @@ pub(super) struct Target {
     team: hecs::Entity,
 }
 
-impl SpacialyIndexable for Target {
+impl SpatiallyIndexable for Target {
     fn position(&self) -> SimVec2 {
         self.position
     }
@@ -207,11 +207,12 @@ struct Hit {
 
 /// Nearest enemy in the attack's range band with a clear path, ties by ID
 fn acquire(
-    index: &SpacialIndex<Target>,
+    index: &SpatialIndex<Target>,
     map: &Map,
     me: &Target,
     attack: &Attack,
-    path_radius: SimScalar,
+    projectile: Option<SimScalar>,
+    tiles: &BTreeMap<usize, hecs::Entity>,
     max_radius: SimScalar,
     target: Option<hecs::Entity>,
 ) -> Option<Target> {
@@ -238,7 +239,19 @@ fn acquire(
             return;
         }
         // the line check is the expensive part, so it goes last
-        if map.can_pass(me.position, other.position, path_radius) {
+        if projectile.map_or_else(
+            || map.can_pass(me.position, other.position, s!(0)),
+            |radius| {
+                sweep_walls(
+                    map,
+                    tiles,
+                    me.position,
+                    other.position - me.position,
+                    radius,
+                )
+                .is_none()
+            },
+        ) {
             best = Some((d2, *other));
         }
     });
@@ -294,7 +307,7 @@ fn acquire_building(
 
 /// One action per tick. Prefer enemy units within each weapon's range band.
 fn choose(
-    index: &SpacialIndex<Target>,
+    index: &SpatialIndex<Target>,
     map: &Map,
     buildings: &[BuildingTarget],
     tiles: &BTreeMap<usize, hecs::Entity>,
@@ -310,7 +323,7 @@ fn choose(
     } = attacker;
 
     if let Some(melee) = weapons.melee {
-        let target = acquire(index, map, me, &melee, s!(0), max_radius, *target)
+        let target = acquire(index, map, me, &melee, None, tiles, max_radius, *target)
             .map(|t| t.entity)
             .or_else(|| {
                 acquire_building(buildings, tiles, map, me, &melee, s!(0), *target)
@@ -329,7 +342,8 @@ fn choose(
         map,
         me,
         &ranged.attack,
-        ranged.radius,
+        Some(ranged.radius),
+        tiles,
         max_radius,
         *target,
     )
@@ -388,10 +402,15 @@ impl Focus {
         tiles: &BTreeMap<usize, hecs::Entity>,
         from: SimVec2,
         radius: SimScalar,
+        projectile: bool,
     ) -> bool {
         if self.building {
             sweep_walls(map, tiles, from, self.aim - from, radius)
                 .is_some_and(|(_, hit)| hit == Some(self.id))
+        } else if projectile {
+            map.can_shoot(from, self.point)
+                && (radius == s!(0)
+                    || sweep_walls(map, tiles, from, self.point - from, radius).is_none())
         } else {
             map.can_pass(from, self.point, radius)
         }
@@ -405,7 +424,7 @@ impl Focus {
         tiles: &BTreeMap<usize, hecs::Entity>,
     ) -> bool {
         me.position.distance_squared(self.point) <= vision * vision
-            && self.clear(map, tiles, me.position, s!(0))
+            && self.clear(map, tiles, me.position, s!(0), true)
     }
 
     fn in_range(&self, me: &Target, attack: &Attack) -> bool {
@@ -429,12 +448,14 @@ impl Focus {
     ) -> Option<Action> {
         if let Some(melee) = weapons.melee
             && self.in_range(me, &melee)
-            && self.clear(map, tiles, me.position, s!(0))
+            && self.clear(map, tiles, me.position, s!(0), false)
         {
             return Some(Action::Melee(self.id, melee));
         }
         let ranged = weapons.ranged?;
-        if self.in_range(me, &ranged.attack) && self.clear(map, tiles, me.position, ranged.radius) {
+        if self.in_range(me, &ranged.attack)
+            && self.clear(map, tiles, me.position, ranged.radius, true)
+        {
             Some(Action::Shoot(self.aim, ranged))
         } else {
             None
@@ -496,7 +517,7 @@ fn lookup_focus(
 
 /// Acquire only when no visible target is locked. Prefer units, break ties by ID.
 fn vision_target(
-    index: &SpacialIndex<Target>,
+    index: &SpatialIndex<Target>,
     buildings: &[BuildingTarget],
     map: &Map,
     tiles: &BTreeMap<usize, hecs::Entity>,
@@ -540,7 +561,7 @@ struct Decision {
 }
 
 fn decide(
-    index: &SpacialIndex<Target>,
+    index: &SpatialIndex<Target>,
     targets: &[Target],
     map: &Map,
     buildings: &[BuildingTarget],
@@ -690,7 +711,7 @@ pub fn splash_damage(damage: SimScalar, distance_squared: SimScalar) -> SimScala
 fn splash_hits(
     shot: &Projectile,
     impact: SimVec2,
-    grid: &SpacialIndex<super::Body>,
+    grid: &SpatialIndex<super::Body>,
     entities: &hecs::World,
     buildings: &[BuildingTarget],
     hits: &mut Vec<Hit>,

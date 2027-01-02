@@ -101,6 +101,25 @@ pub enum BuildingType {
 }
 
 impl BuildingType {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Warehouse => 0,
+            Self::Producer => 1,
+            Self::Headquarters => 2,
+            Self::Tower => 3,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Warehouse,
+            1 => Self::Producer,
+            2 => Self::Headquarters,
+            3 => Self::Tower,
+            _ => return None,
+        })
+    }
+
     pub fn kind(self, unit_cap: u32) -> BuildingKind {
         match self {
             Self::Warehouse => BuildingKind::Warehouse,
